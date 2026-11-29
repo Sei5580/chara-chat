@@ -3145,6 +3145,10 @@ name: z.string(),
 display_name: z.string(),
 image_url: z.string().nullable(),
 has_image: z.boolean(),
+// 元の画像URL（画像の再取得用）: 保持JSONの代表画像の file（無ければ url）が
+// http(s) URL の時だけそのURL、URLが残っていないキャラは null。画像変更
+// シートはこの値がある時だけ「元のURLから再取得」を表示する。
+source_image_url: z.string().nullable(),
 theme_color: z.string(),
 unreplied_count: z.number(),
 unread_count: z.number(),
@@ -3823,6 +3827,20 @@ function profileImageUrl(profile: Record<string, unknown>): string | undefined {
 }
 
 /**
+ * 保持JSONの代表画像の file が http(s) URL の時だけ、そのURLを返す
+ * （画像の再取得用）。代表画像の決め方は profileImageUrl と同じ
+ * （is_primary、無ければ先頭）。URL指定で取り込んだキャラは file が
+ * URLそのものだが、アップロード画像だったキャラは file が blob キーで
+ * URLは残っていないため undefined になる（その場合は再取得できない）。
+ */
+function profileSourceImageFileUrl(profile: Record<string, unknown>): string | undefined {
+  const imgs = Array.isArray(profile["images"]) ? (profile["images"] as unknown[]) : [];
+  const primary = imgs.find((i) => !!objVal(i)["is_primary"]) ?? imgs[0];
+  const file = objVal(primary)["file"];
+  return typeof file === "string" && /^https?:\/\//.test(file) ? file : undefined;
+}
+
+/**
  * avatar-profile v1.0 の書き出しJSONを1件取り込む（importCharacter の実体）。
  * 既存キャラの照合: まず source_profile_id で探し、見つからない場合は
  * 書き出しJSONの name（元の名前）と完全一致する既存キャラを更新対象と
@@ -4399,6 +4417,10 @@ export const Actions = {
           display_name: c.displayName,
           image_url: await charImageUrl(ctx, c),
           has_image: !!c.imageBlobKey,
+          source_image_url: (() => {
+            const p = parseAvatarProfile(c.sourceJson);
+            return p ? (profileSourceImageFileUrl(p) ?? null) : null;
+          })(),
           theme_color: c.themeColor,
           unreplied_count: stats.unrepliedCount,
           unread_count: stats.unreadCount,
@@ -4907,6 +4929,28 @@ export const Actions = {
       await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "キャラクター画像を変更しました。", "character", c.id);
       ctx.invalidateQueries();
       return { image_url: await charImageUrl(ctx, { ...c, imageBlobKey: key }) };
+    },
+  }),
+
+  refetchCharacterSourceImage: defineAction({
+    description: "キャラクターの保持JSONに残っている元の画像URLから、サーバ側で画像を再取得して返します（画像変更シートのトリミング用）。取得した画像をそのまま保存はせず、利用者がトリミングして updateCharacterImage で保存するまではキャラの画像は変わりません。保持JSON側の元のURLも変更しません。",
+    request: z.object({
+      character_id: z.number().int().positive(),
+    }),
+    response: z.object({ image_base64: z.string(), image_mime: z.string() }),
+    // 画像取得の内部アドレス遮断で、取得先ホスト名の名前解決（privileged）を使う。
+    privileged: [privileged.resolveHostAddresses],
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      const c = await getCharacterOrThrow(db, args.character_id);
+      const profile = parseAvatarProfile(c.sourceJson);
+      const url = profile ? profileSourceImageFileUrl(profile) : undefined;
+      if (!url) throw new Error("元の画像URLが残っていないため、再取得できません");
+      // 取得は一括取り込み時と同じ経路（fetchImageBytes）: サーバ側で取得し、
+      // 画像であることの検証とサイズ上限（6MB）を満たしたものだけを返す。
+      const got = await fetchImageBytes(ctx, url);
+      if (!got) throw new Error("元のURLから画像を取得できませんでした（リンク切れやアクセス制限の可能性があります）");
+      return { image_base64: Buffer.from(got.bytes).toString("base64"), image_mime: got.mime };
     },
   }),
 
