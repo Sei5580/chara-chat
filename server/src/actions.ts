@@ -3833,7 +3833,30 @@ async function logImportSettingsChange(db: Db, batchId: string | undefined, disp
 // 発生したら、マージするか破棄するかを必ず利用者に聞くこと
 // （他のローカル改善と同じ扱い）。
 
-type ImportOneResult = { id: number; name: string; display_name: string; is_new: boolean; has_image: boolean };
+type ImportOneResult = {
+  id: number;
+  name: string;
+  display_name: string;
+  is_new: boolean;
+  has_image: boolean;
+  image_failed: boolean;
+  image_fail_reason: string;
+  image_fail_detail: string;
+  // 画像結果の常時返却（2026-11-30）: updated = 新しい画像が付いた /
+  // unchanged = 画像の変更なし（画像ペイロードが無かった・差分スキップ等）/
+  // failed_kept_existing = 取得・検証に失敗したが既存の画像を保持した /
+  // failed = 失敗し、画像も無い。image_reason は失敗時の理由コード、
+  // 成功時は null。
+  image_status: "updated" | "unchanged" | "failed_kept_existing" | "failed";
+  image_reason: string | null;
+};
+
+/** sha256（16進）を計算する。文字列は UTF-8 テキストとして扱う。 */
+async function sha256Hex(data: string | Uint8Array): Promise<string> {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 
 /** 取り込み画像のバイト列を blob へ保存し、キーを返す（保存キーの規則は従来通り）。 */
 async function saveCharacterImageBlob(
@@ -3847,9 +3870,19 @@ async function saveCharacterImageBlob(
   return key;
 }
 
-/** キャラの画像を差し替える: 行のキーを新しいものへ更新し、古い blob を消す（削除失敗は無視する）。 */
-async function replaceCharacterImage(ctx: Ctx, db: Db, c: CharacterRow, newKey: string) {
-  await db.update(schema.characters).set({ imageBlobKey: newKey }).where(eq(schema.characters.id, c.id));
+/** キャラの画像を差し替える: 行のキーを新しいものへ更新し、古い blob を消す（削除失敗は無視する）。
+ * 差し替えが成功したら、そのキャラの画像取得失敗記録を解消する
+ * （取り込み経由・updateCharacterImage 経由の両方に効く）。
+ * imageSha256 が渡された場合は、保存したバイト列の sha256 としてあわせて
+ * 記録する（分割転送の already_current 照合用）。渡されなかった場合は
+ * 旧画像のハッシュが新しい画像のものとして残らないよう null にする
+ * （imageSha256 は「現在の画像と一致するハッシュ、無ければ null」を保つ）。 */
+async function replaceCharacterImage(ctx: Ctx, db: Db, c: CharacterRow, newKey: string, imageSha256?: string) {
+  await db
+    .update(schema.characters)
+    .set({ imageBlobKey: newKey, imageSha256: imageSha256 ?? null })
+    .where(eq(schema.characters.id, c.id));
+  await clearImageFetchFailure(db, c.id);
   if (c.imageBlobKey && c.imageBlobKey !== newKey) {
     try {
       await ctx.blobs.delete(c.imageBlobKey);
@@ -4012,12 +4045,82 @@ function decodeBase64Image(data: string): FetchImageResult {
   return { ok: true, bytes, mime };
 }
 
+
+// ------------------------------------------------------- 画像の検証つき分割転送（2026-11-30）
+//
+// 仲介エージェントが thumb_base64（最大20,000字）を丸ごと運ぶ方式は、
+// 欠落・破損で繰り返し失敗した。画像を小さなチャンクに分けて送り、
+// チャンクごとに sha256 照合して壊れた部分だけ再送できるようにする。
+// ハッシュの定義（送り手と共通）:
+// - chunk_sha256: そのチャンクの base64 文字列そのもの（UTF-8テキスト）の sha256（16進）。
+// - total_sha256: 画像バイト列全体（base64復号後）の sha256（16進）。
+// ステージングの保持は24時間。期限切れ行は begin / status / commit の
+// 呼び出し時に掃除する。
+
+type ImageUploadRow = typeof schema.imageUploads.$inferSelect;
+
+const IMAGE_UPLOAD_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** total_chars の上限: 画像サイズ上限（IMAGE_FETCH_MAX_BYTES バイト）を
+ * base64 化した時の文字数（4/3 倍、切り上げ）。これを超える画像はどのみち
+ * commit 時の画像検証で弾かれるため、begin の時点で受け付けない。 */
+const IMAGE_UPLOAD_MAX_TOTAL_CHARS = Math.ceil(IMAGE_FETCH_MAX_BYTES / 3) * 4;
+
+/** 期限切れのステージング行を掃除する。 */
+async function sweepExpiredImageUploads(db: Db) {
+  await db.delete(schema.imageUploads).where(lte(schema.imageUploads.expiresAt, new Date()));
+}
+
+/** ステージング行を upload_id で引く（無ければ null）。 */
+async function getImageUpload(db: Db, uploadId: string): Promise<ImageUploadRow | null> {
+  const rows = await db.select().from(schema.imageUploads).where(eq(schema.imageUploads.id, uploadId));
+  return rows[0] ?? null;
+}
+
+/** chunks JSON（{index: data}）を Map へ読み出す。壊れていたら空として扱う。 */
+function parseUploadChunks(json: string): Map<number, string> {
+  const map = new Map<number, string>();
+  try {
+    const obj = JSON.parse(json) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(obj)) {
+      const idx = Number(k);
+      if (Number.isInteger(idx) && typeof v === "string") map.set(idx, v);
+    }
+  } catch {
+    /* 壊れた JSON は未受信として扱う */
+  }
+  return map;
+}
+
+/**
+ * キャラの現在の画像の sha256 を返す。記録済みならそれを使い、未記録なら
+ * 現在の画像 blob から計算して記録する。画像が無い・blob を読めない場合は
+ * null（照合できない＝現行と一致しない扱い）。
+ */
+async function currentCharacterImageSha256(ctx: Ctx, db: Db, c: CharacterRow): Promise<string | null> {
+  // 画像が無いキャラでは、残っている imageSha256 を現在の画像のものとして
+  // 信用しない（キーとハッシュの対応が取れていない可能性があるため）。
+  if (!c.imageBlobKey) return null;
+  if (c.imageSha256) return c.imageSha256;
+  try {
+    const url = await ctx.blobs.getUrl(c.imageBlobKey);
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!bytes.length) return null;
+    const sha = await sha256Hex(bytes);
+    await db.update(schema.characters).set({ imageSha256: sha }).where(eq(schema.characters.id, c.id));
+    return sha;
+  } catch {
+    return null;
+  }
+}
 /** プロフィール変換結果（parts）からキャラ行を新規作成し、作成した行を返す。 */
 async function insertCharacterFromParts(
   db: Db,
   parts: ProfileParts,
   json: string,
-  extra: { displayName: string; imageBlobKey: string | null },
+  extra: { displayName: string; imageBlobKey: string | null; imageSha256?: string | null },
 ): Promise<CharacterRow> {
   const ins = await db
     .insert(schema.characters)
@@ -4030,6 +4133,7 @@ async function insertCharacterFromParts(
       sourceProfileId: parts.sourceProfileId,
       sourceUpdatedAt: parts.sourceUpdatedAt,
       imageBlobKey: extra.imageBlobKey,
+      imageSha256: extra.imageSha256 ?? null,
       themeColor: parts.themeColor,
     })
     .returning();
@@ -5198,6 +5302,8 @@ export const Actions = {
       await db.delete(schema.reviews).where(eq(schema.reviews.characterId, c.id));
       await db.delete(schema.settingRevisions).where(eq(schema.settingRevisions.characterId, c.id));
       await db.delete(schema.characterCategories).where(eq(schema.characterCategories.characterId, c.id));
+      await db.delete(schema.imageUploads).where(eq(schema.imageUploads.characterId, c.id));
+      await clearImageFetchFailure(db, c.id);
       await clearDraft(db, "chat", c.id);
       // このキャラになりきっていたグループは、なりきりを解除する（v1.19）。
       await db
@@ -5250,10 +5356,201 @@ export const Actions = {
       if (validImageMime(bytes) !== args.image_mime) throw new Error("画像データが壊れているため保存できませんでした（もう一度選び直してください）");
       const key = `char-image/custom-${c.id}-${Date.now()}`;
       await ctx.blobs.put(key, bytes, { contentType: args.image_mime });
-      await replaceCharacterImage(ctx, db, c, key);
+      await replaceCharacterImage(ctx, db, c, key, await sha256Hex(bytes));
       await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "キャラクター画像を変更しました。", "character", c.id);
       ctx.invalidateQueries();
       return { image_url: await charImageUrl(ctx, { ...c, imageBlobKey: key }) };
+    },
+  }),
+
+  // ------------------------------------------------- 画像の検証つき分割転送（2026-11-30）
+  // 送り手（アバター総合管理）と仲介向けの契約アクション。画像を小さな
+  // チャンクに分けて送り、チャンクごとに sha256 照合する。手順は
+  // IMPORT_MESSAGE の分割転送の項を参照。
+
+  beginImageUpload: defineAction({
+    description: "画像の分割転送を開始します。対象キャラの現在の画像の sha256 が total_sha256 と一致すれば already_current=true を返し（ステージングは作りません。そのキャラの画像取得失敗記録が残っていれば解消します）、それ以外はステージングを作成して upload_id を返します。同じキャラ・同じ total_sha256・同じ chunk_count・同じ total_chars の未期限ステージングがあれば再利用し、その際は有効期限を現在時刻から24時間へ延長します。新しいステージングを作る場合は、そのキャラの他の未期限ステージングを削除します（有効なステージングは実質1件に保ちます）。total_chars の上限は画像サイズ上限の base64 換算です。",
+    request: z.object({
+      character_id: z.number().int().positive(),
+      total_chars: z.number().int().positive().max(IMAGE_UPLOAD_MAX_TOTAL_CHARS),
+      total_sha256: z.string().regex(/^[0-9a-fA-F]{64}$/),
+      chunk_count: z.number().int().positive().max(10_000),
+      mime: z.string().trim().max(100).default(""),
+    }),
+    response: z.object({
+      upload_id: z.string().nullable(),
+      already_current: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepExpiredImageUploads(db);
+      const c = await getCharacterOrThrow(db, args.character_id);
+      const totalSha = args.total_sha256.toLowerCase();
+      const current = await currentCharacterImageSha256(ctx, db, c);
+      if (current && current === totalSha) {
+        // 現在の画像と一致していることが確認できたので、そのキャラの
+        // 画像取得失敗記録が残っていれば解消する。
+        await clearImageFetchFailure(db, c.id);
+        return { upload_id: null, already_current: true };
+      }
+      // 再利用は、転送の前提（全体ハッシュ・チャンク数・総文字数）が
+      // 全て一致するステージングだけに限る。前提が違う行を再利用すると、
+      // 送信側と受信側で組み立て条件が食い違い commit が通らなくなる。
+      const reusable = await db
+        .select()
+        .from(schema.imageUploads)
+        .where(
+          and(
+            eq(schema.imageUploads.characterId, c.id),
+            eq(schema.imageUploads.totalSha256, totalSha),
+            eq(schema.imageUploads.chunkCount, args.chunk_count),
+            eq(schema.imageUploads.totalChars, args.total_chars),
+          ),
+        );
+      if (reusable[0]) {
+        // 再利用する行は有効期限を現在時刻から24時間へ延長する
+        // （作成直後に期限切れ間近の行を掴んで転送が詰まるのを防ぐ）。
+        await db
+          .update(schema.imageUploads)
+          .set({ expiresAt: new Date(Date.now() + IMAGE_UPLOAD_TTL_MS) })
+          .where(eq(schema.imageUploads.id, reusable[0].id));
+        return { upload_id: reusable[0].id, already_current: false };
+      }
+      // 新しく作る場合は、そのキャラの他の未期限ステージングを全て
+      // 削除する（別の画像の転送が始まった時点で旧い行は不要であり、
+      // 有効なステージングを実質1件に保つ）。
+      await db.delete(schema.imageUploads).where(eq(schema.imageUploads.characterId, c.id));
+      const now = new Date();
+      const id = crypto.randomUUID();
+      await db.insert(schema.imageUploads).values({
+        id,
+        characterId: c.id,
+        totalChars: args.total_chars,
+        totalSha256: totalSha,
+        chunkCount: args.chunk_count,
+        mime: args.mime,
+        chunks: "{}",
+        createdAt: now,
+        expiresAt: new Date(now.getTime() + IMAGE_UPLOAD_TTL_MS),
+      });
+      return { upload_id: id, already_current: false };
+    },
+  }),
+
+  appendImageChunk: defineAction({
+    description: "分割転送のチャンクを1件追加します。data 文字列そのもの（UTF-8）の sha256 を計算して chunk_sha256 と照合し、一致すれば保存して ok=true、不一致なら保存せず ok=false・mismatch=true を返します（そのチャンクだけ再送してください）。受領済みチャンクの合計文字数が begin で申告された total_chars を超える場合はエラーで拒否します。",
+    request: z.object({
+      upload_id: z.string().trim().min(1).max(200),
+      index: z.number().int().min(0),
+      data: z.string().max(2_000_000),
+      chunk_sha256: z.string().regex(/^[0-9a-fA-F]{64}$/),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      mismatch: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepExpiredImageUploads(db);
+      const row = await getImageUpload(db, args.upload_id);
+      if (!row) throw new Error("アップロードが見つかりません（期限切れの可能性があります）");
+      if (args.index >= row.chunkCount) throw new Error(`チャンクの index が範囲外です（chunk_count=${row.chunkCount}）`);
+      const actual = await sha256Hex(args.data);
+      if (actual !== args.chunk_sha256.toLowerCase()) {
+        return { ok: false, mismatch: true };
+      }
+      // 受領済みチャンクの合計が begin で申告された total_chars を超える
+      // 送信は拒否する（申告と実体の食い違いを commit まで持ち越さない）。
+      // 同じ index の再送は置き換えとして数える。
+      const existingChunks = parseUploadChunks(row.chunks);
+      let receivedTotal = args.data.length;
+      for (const [idx, data] of existingChunks) {
+        if (idx !== args.index) receivedTotal += data.length;
+      }
+      if (receivedTotal > row.totalChars) {
+        throw new Error(`受領済みチャンクの合計（${receivedTotal}字）が total_chars（${row.totalChars}字）を超えるため、このチャンクを受け付けられません`);
+      }
+      // chunks への書き込みは json_set で原子的に行う（読み出し→書き戻しだと、
+      // チャンク送信が重なった時に後勝ちで他のチャンクが消えるため）。
+      await db.run(
+        sql`UPDATE image_uploads SET chunks = json_set(chunks, ${`$."${args.index}"`}, ${args.data}) WHERE id = ${row.id}`,
+      );
+      return { ok: true, mismatch: false };
+    },
+  }),
+
+  getImageUploadStatus: defineAction({
+    description: "分割転送の受信状況を返します（received: 受信済み index の一覧、missing: 未受信 index の一覧、chunk_count: 全チャンク数）。",
+    request: z.object({ upload_id: z.string().trim().min(1).max(200) }),
+    response: z.object({
+      received: z.array(z.number()),
+      missing: z.array(z.number()),
+      chunk_count: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepExpiredImageUploads(db);
+      const row = await getImageUpload(db, args.upload_id);
+      if (!row) throw new Error("アップロードが見つかりません（期限切れの可能性があります）");
+      const chunks = parseUploadChunks(row.chunks);
+      const received: number[] = [];
+      const missing: number[] = [];
+      for (let i = 0; i < row.chunkCount; i++) {
+        if (chunks.has(i)) received.push(i);
+        else missing.push(i);
+      }
+      return { received, missing, chunk_count: row.chunkCount };
+    },
+  }),
+
+  commitImageUpload: defineAction({
+    description: "分割転送を確定します。全チャンクを index 順に連結・復号し、全体の sha256 を total_sha256 と照合し、既存の画像検証を通った場合だけキャラの画像を原子的に差し替えます。欠落があれば reason=missing_chunks（ステージングは残ります）、全体ハッシュ不一致は reason=hash_mismatch、画像として不正なら reason=invalid_image を返し、いずれも既存画像は保持します。hash_mismatch と invalid_image の場合はステージングも削除します（壊れた内容を保持し続けると次回の begin が同じ行を再利用して詰まるため。次回は新しく始められます）。成功時はステージングを削除し ok=true・image_status=updated を返します。",
+    request: z.object({ upload_id: z.string().trim().min(1).max(200) }),
+    response: z.object({
+      ok: z.boolean(),
+      reason: z.string(),
+      missing: z.array(z.number()),
+      image_status: z.string().nullable(),
+    }),
+    async handler(ctx, args) {
+      const db = getDb(ctx);
+      await sweepExpiredImageUploads(db);
+      const row = await getImageUpload(db, args.upload_id);
+      // commit 済み（ステージング削除済み）や期限切れの再 commit は壊さず
+      // ok=false で返す（二重 commit 対策）。
+      if (!row) return { ok: false, reason: "not_found", missing: [], image_status: null };
+      const chunks = parseUploadChunks(row.chunks);
+      const missing: number[] = [];
+      for (let i = 0; i < row.chunkCount; i++) {
+        if (!chunks.has(i)) missing.push(i);
+      }
+      if (missing.length) return { ok: false, reason: "missing_chunks", missing, image_status: null };
+      const joined = Array.from({ length: row.chunkCount }, (_, i) => chunks.get(i) ?? "").join("");
+      // 復号は1回だけ行い、その結果のバイト列で全体ハッシュを計算する
+      // （decodeBase64Image は data URL 前置きも剥がすため、前置き付きで
+      // 送られた場合でも生の連結文字列からの復号と結果が食い違わない）。
+      const decoded = decodeBase64Image(joined);
+      if (!decoded.ok) {
+        // 内容自体が画像として不正な行は保持しても回復しないため削除し、
+        // 次回の begin で新しく始められるようにする。
+        await db.delete(schema.imageUploads).where(eq(schema.imageUploads.id, row.id));
+        return { ok: false, reason: "invalid_image", missing: [], image_status: null };
+      }
+      const totalSha = await sha256Hex(decoded.bytes);
+      if (totalSha !== row.totalSha256) {
+        // 全体ハッシュが合わない行も同様に削除する（同じ行を再利用して
+        // 期限まで詰まり続けるのを防ぐ）。
+        await db.delete(schema.imageUploads).where(eq(schema.imageUploads.id, row.id));
+        return { ok: false, reason: "hash_mismatch", missing: [], image_status: null };
+      }
+      const c = await getCharacterOrThrow(db, row.characterId);
+      const key = await saveCharacterImageBlob(ctx, c.sourceProfileId, decoded.bytes, decoded.mime);
+      // replaceCharacterImage が image_sha256 の記録と失敗記録の解消も行う。
+      await replaceCharacterImage(ctx, db, c, key, totalSha);
+      await db.delete(schema.imageUploads).where(eq(schema.imageUploads.id, row.id));
+      await addAppLog(db, "settings", `キャラ設定を変更: ${c.displayName}`, "分割転送でキャラクター画像を変更しました。", "character", c.id);
+      ctx.invalidateQueries();
+      return { ok: true, reason: "", missing: [], image_status: "updated" };
     },
   }),
 

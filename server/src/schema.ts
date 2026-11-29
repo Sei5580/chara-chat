@@ -69,6 +69,11 @@ export const characters = sqliteTable("characters", {
   // 「変更あり」として一度だけ取り込み直し、その際に記録される。
   sourceUpdatedAt: text("source_updated_at"),
   imageBlobKey: text("image_blob_key"),
+  // 画像の検証つき分割転送（2026-11-30）: 保存中の画像バイト列全体の
+  // sha256（16進）。画像を保存する全経路（取り込み・updateCharacterImage・
+  // 分割転送の commit）で記録する。未記録（この仕組みより前の取り込み分）は
+  // null で、beginImageUpload の照合時に現在の画像 blob から計算して記録する。
+  imageSha256: text("image_sha256"),
   themeColor: text("theme_color").notNull().default(""),
   nextSeq: nextSeqCol(),
   // 未読管理（設計書 v1.5 / 4.5章）: 利用者がこの会話を最後に開いた時点で
@@ -464,6 +469,26 @@ export const drafts = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.targetKind, t.targetId] })],
 );
+
+
+// 画像アップロードのステージング（検証つき分割転送）:
+// 仲介経由で大きな base64 を丸ごと運ぶと欠落・破損が繰り返されたため、
+// 画像を小さなチャンクに分けて送り、チャンクごとに sha256 照合して
+// 壊れた部分だけ再送できるようにする一時保管。chunks は受け取り済み
+// チャンクを {index: data} の JSON オブジェクト文字列で保持する。
+// expires_at は作成から24時間で、期限切れ行は begin / status / commit の
+// 呼び出し時に掃除する。commit が成功すると行は削除される。
+export const imageUploads = sqliteTable("image_uploads", {
+  id: text("id").primaryKey(),
+  characterId: integer("character_id").notNull(),
+  totalChars: integer("total_chars").notNull(),
+  totalSha256: text("total_sha256").notNull(),
+  chunkCount: integer("chunk_count").notNull(),
+  mime: text("mime").notNull().default(""),
+  chunks: text("chunks").notNull().default("{}"),
+  createdAt: createdAtCol(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+});
 
 // 画像取得の失敗記録: 取り込み時にキャラ画像を取得できなかった場合、
 // その理由を1キャラ1件で保持する（character_id UNIQUE、新しい試行で
