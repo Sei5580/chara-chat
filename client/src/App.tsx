@@ -5291,6 +5291,9 @@ function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onCreateNe
           {importStatus.data?.state === "done" && (
             <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">{T.importStatus.doneBanner(importStatus.data.note)}</p>
           )}
+          {importStatus.data && importStatus.data.image_failures.length > 0 && (
+            <p className="mt-2 text-xs" style={{ color: "var(--danger)" }} role="status">{T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}</p>
+          )}
           {importStatus.data?.state === "failed" && (
             <p className="mt-2 text-xs" style={{ color: "var(--danger)" }} role="alert">{T.importStatus.failedBanner(importStatus.data.note)}</p>
           )}

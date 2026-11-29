@@ -470,7 +470,6 @@ export const drafts = sqliteTable(
   (t) => [primaryKey({ columns: [t.targetKind, t.targetId] })],
 );
 
-
 // 画像アップロードのステージング（検証つき分割転送）:
 // 仲介経由で大きな base64 を丸ごと運ぶと欠落・破損が繰り返されたため、
 // 画像を小さなチャンクに分けて送り、チャンクごとに sha256 照合して

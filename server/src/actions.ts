@@ -1809,9 +1809,11 @@ const IMPORT_MESSAGE = [
 "1. 軽い一覧の取得: artifact.invoke_action で slug=abatazong-he-guan-li の listProfileStubs({}) を1回だけ呼び、削除されていない全プロファイルの軽い一覧（各要素は id・name・updated_at のみ）を得る。これが取り込み対象の全件である。",
 "2. 記録状態の取得: artifact.invoke_action で slug=kiyaratiyatuto の getImportStates({}) を1回だけ呼び、取り込み済みキャラの記録状態（各要素は source_profile_id・name・source_updated_at。source_updated_at が null のものは未記録＝変更ありとして扱う）を得る。",
 "3. 差分判定（仲介側）: 手順1の一覧の各プロファイルについて、次に当てはまるものを「変更あり」とする。(a) source_profile_id がその id と一致する記録が無い。(b) 記録はあるが、記録済み source_updated_at が null、または一覧の updated_at と異なる（文字列として一致しない）。(c) id の記録は無いが、name が既存キャラの name と完全一致する（取り込み元でIDが作り直された付け替えケース）。それ以外（id の記録があり updated_at が一致するもの）は「変更なし」とする。",
-"4. 変更が1件も無い場合: 全文は一切取得せず（exportAllProfiles を呼ばず）、手順6の結果報告へ進む。この場合の件数は 追加0件・更新0件・失敗0件・スキップ=手順1の全件数 とする。",
-"5. 変更がある場合だけ全文を取得して取り込む: (a) artifact.invoke_action で slug=abatazong-he-guan-li の exportAllProfiles({ids: 手順3で変更ありと判定した id の配列}) を1回だけ呼び、変更分の全文を得る。ids を省略して全件取得してはならない。(b) 応答の profiles 配列をそのまま、slug=kiyaratiyatuto の importCharactersBulk({entries: 手順5aの profiles 配列, batch_id: 末尾に示された batch_id の値}) へ1回だけ渡す。entries の各要素は exportAllProfiles のエントリを加工せずそのまま使うこと（id・name・updated_at・profile を欠かさない）。サーバ側でも差分判定を行い、変更なしのものはスキップし、新規・変更されたものだけを取り込む。画像もサーバ側が profile 内の画像参照（images の file/url 等）から直接取得し、完全性チェックを通ったものだけを保存する（壊れた画像は保存せず、既存の正常な画像は消さない）。会話履歴・参加グループは保持され、カテゴリは profile 内の categories（名前パスの配列）に従って割り当て直される（categories が無いプロファイルではカテゴリは変更されない）。",
-"6. 結果報告（必須）: slug=kiyaratiyatuto の reportImportResult({ok, note}) を必ず呼んでから終了する。件数は次の合計で数える: 追加・更新・失敗は importCharactersBulk の応答（added・updated・failed）の件数、スキップは importCharactersBulk の skipped に手順3で変更なしと判定した件数を加えたもの（手順4の場合は 追加0・更新0・失敗0・スキップ=全件数）。note には追加・更新・スキップの件数を必ず含めること（例: 「追加 2件・更新 3件・スキップ 17件」）。failed が1件以上ある場合は、その名前と理由（results の reason）も note に含める。failed が0件なら ok=true、1件以上あれば ok=false とする。あわせて、手順1の全件数と、追加・更新・スキップ・失敗の内訳を短く報告する。",
+"4. 変更が1件も無い場合: 全文は一切取得せず（exportAllProfiles を呼ばず）、手順7の結果報告へ進む。この場合の件数は 追加0件・更新0件・失敗0件・スキップ=手順1の全件数 とする。",
+"5. 変更がある場合だけ全文を取得して取り込む: (a) artifact.invoke_action で slug=abatazong-he-guan-li の exportAllProfiles({ids: 手順3で変更ありと判定した id の配列}) を1回だけ呼び、変更分の全文を得る。ids を省略して全件取得してはならない。(b) 応答の profiles 配列をそのまま、slug=kiyaratiyatuto の importCharactersBulk({entries: 手順5aの profiles 配列, batch_id: 末尾に示された batch_id の値}) へ1回だけ渡す。entries の各要素は exportAllProfiles のエントリを加工せずそのまま使うこと（id・name・updated_at・profile を欠かさない。特に、代表画像オブジェクトに thumb_base64 が含まれている場合はそれを落とさないこと: アップロード画像のプロファイルでは、サーバ側が画像を取得できない時に thumb_base64 が受け口になる）。サーバ側でも差分判定を行い、変更なしのものはスキップし、新規・変更されたものだけを取り込む。画像もサーバ側が profile 内の画像参照（images の file/url 等）から直接取得し、完全性チェックを通ったものだけを保存する（壊れた画像は保存せず、既存の正常な画像は消さない）。会話履歴・参加グループは保持され、カテゴリは profile 内の categories（名前パスの配列）に従って割り当て直される（categories が無いプロファイルではカテゴリは変更されない）。",
+"6. 画像の二段目（失敗記録がある場合だけ）: importCharactersBulk の応答の image_failed_count が1件以上、または getImportStatus の image_failures が空でない場合は、slug=kiyaratiyatuto の getImageFetchFailures({}) で未解消の失敗記録（character_id・reason・url・detail・stage2_notes）を確認する。各記録について、実ブラウザ等でそのキャラの画像を取得できた場合は、取得した画像をトリミング済みの形で slug=kiyaratiyatuto の updateCharacterImage({character_id, image_base64, image_mime}) で付け直すこと（付け直しが成功すると失敗記録は自動で解消される）。二段目でも取得・付け直しができなかった場合は、その理由を reportImageFetchFailure({character_id, note}) で記録へ追記する（記録が無いキャラへ呼んでも何も起きない）。",
+"6-2. 画像の分割転送（アップロード画像のプロファイルで、サーバ側取得も thumb_base64 も使えなかった場合の本命経路）: 設定の取り込みは thumb_base64 なしで importCharactersBulk により行い、画像は後から検証つき分割転送で送る。(a) slug=kiyaratiyatuto の beginImageUpload({character_id, total_chars, total_sha256, chunk_count, mime}) を呼ぶ。already_current=true が返れば、そのキャラの画像は完了であり、これ以上送らない。(b) already_current=false の場合は、送り手（アバター総合管理）の getProfileImageChunk で1回に1チャンクだけ取得し、slug=kiyaratiyatuto の appendImageChunk({upload_id, index, data, chunk_sha256}) で送る。mismatch=true が返れば、そのチャンクだけを取得し直して再送すること（最大3回まで）。(c) 全チャンクを送り終えたら commitImageUpload({upload_id}) を呼ぶ。(d) 画像が完了とみなせるのは、commitImageUpload の image_status が updated の時、または beginImageUpload が already_current を返した時だけである。image_status が failed_kept_existing の場合は完了とみなさない（既存の画像が保持されただけで、新しい画像は付いていない）。",
+"7. 結果報告（必須）: slug=kiyaratiyatuto の reportImportResult({ok, note}) を必ず呼んでから終了する。件数は次の合計で数える: 追加・更新・失敗は importCharactersBulk の応答（added・updated・failed）の件数、スキップは importCharactersBulk の skipped に手順3で変更なしと判定した件数を加えたもの（手順4の場合は 追加0・更新0・失敗0・スキップ=全件数）。note には追加・更新・スキップの件数を必ず含めること（例: 「追加 2件・更新 3件・スキップ 17件」）。failed が1件以上ある場合は、その名前と理由（results の reason）も note に含める。failed が0件なら ok=true、1件以上あれば ok=false とする。あわせて、手順1の全件数と、追加・更新・スキップ・失敗の内訳を短く報告する。さらに、importCharactersBulk の応答の results のうち image_status が updated でない項目（unchanged / failed_kept_existing / failed）がある場合は、その件数と名前も note に含めること。特に failed_kept_existing は設定の更新は成功しても画像は新しいものに差し替わっていないため、「更新成功」の報告に紛れさせてはならない（例: 「画像が差し替わらなかった項目 2件: ○○（failed_kept_existing）、△△（unchanged）」）。",
 ].join("\n");
 
 /**
@@ -5852,7 +5854,18 @@ export const Actions = {
       image_mime: z.string().max(100).optional(),
       batch_id: z.string().trim().min(1).max(100).optional(),
     }),
-    response: z.object({ id: z.number(), name: z.string(), display_name: z.string(), is_new: z.boolean(), has_image: z.boolean() }),
+    response: z.object({
+      id: z.number(),
+      name: z.string(),
+      display_name: z.string(),
+      is_new: z.boolean(),
+      has_image: z.boolean(),
+      image_failed: z.boolean(),
+      image_fail_reason: z.string(),
+      image_fail_detail: z.string(),
+      image_status: z.enum(["updated", "unchanged", "failed_kept_existing", "failed"]),
+      image_reason: z.string().nullable(),
+    }),
     // 画像取得の内部アドレス遮断で、取得先ホスト名の名前解決（privileged）を使う。
     privileged: [privileged.resolveHostAddresses],
     async handler(ctx, args) {
@@ -5896,6 +5909,16 @@ export const Actions = {
       updated: z.number(),
       skipped: z.number(),
       failed: z.number(),
+      image_failed_count: z.number(),
+      image_failures: z.array(
+        z.object({
+          profile_id: z.string(),
+          name: z.string(),
+          character_id: z.number().nullable(),
+          reason: z.string(),
+          detail: z.string(),
+        }),
+      ),
       results: z.array(
         z.object({
           profile_id: z.string(),
@@ -5903,6 +5926,9 @@ export const Actions = {
           status: z.enum(["added", "updated", "skipped", "failed"]),
           character_id: z.number().nullable(),
           reason: z.string(),
+          image_failed: z.boolean(),
+          image_status: z.enum(["updated", "unchanged", "failed_kept_existing", "failed"]),
+          image_reason: z.string().nullable(),
         }),
       ),
     }),
@@ -5919,8 +5945,10 @@ export const Actions = {
         if (c.sourceProfileId && !byProfileId.has(c.sourceProfileId)) byProfileId.set(c.sourceProfileId, c);
         if (!byName.has(c.name)) byName.set(c.name, c);
       }
-      type BulkResult = { profile_id: string; name: string; status: "added" | "updated" | "skipped" | "failed"; character_id: number | null; reason: string };
+      type BulkResult = { profile_id: string; name: string; status: "added" | "updated" | "skipped" | "failed"; character_id: number | null; reason: string; image_failed: boolean; image_status: "updated" | "unchanged" | "failed_kept_existing" | "failed"; image_reason: string | null };
+      type BulkImageFailure = { profile_id: string; name: string; character_id: number | null; reason: string; detail: string };
       const results: BulkResult[] = [];
+      const imageFailures: BulkImageFailure[] = [];
       let added = 0;
       let updated = 0;
       let skipped = 0;
@@ -5940,10 +5968,10 @@ export const Actions = {
             !(entry.updated_at > matchedById.sourceUpdatedAt)
           ) {
             skipped++;
-            results.push({ profile_id: entry.id, name: matchedById.name, status: "skipped", character_id: matchedById.id, reason: "" });
+            results.push({ profile_id: entry.id, name: matchedById.name, status: "skipped", character_id: matchedById.id, reason: "", image_failed: false, image_status: "unchanged", image_reason: null });
             continue;
           }
-          // 照合はこのマップで完結させる（B-3）: importOneProfile と同じ規則
+          // 照合はこのマップで完結させる: importOneProfile と同じ規則
           // （ID優先、無ければ名前の完全一致で最小IDの行）で既存行を確定し、
           // 照合済みとして渡すことで、取り込み側の DB 再照合を無くす。名前は
           // importOneProfile が profileToParts で導出する値（trim 済み、空なら
@@ -5962,12 +5990,21 @@ export const Actions = {
             batchId,
             existing: matched,
           });
+          if (result.image_failed) {
+            imageFailures.push({
+              profile_id: entry.id,
+              name: result.name,
+              character_id: result.id,
+              reason: result.image_fail_reason,
+              detail: result.image_fail_detail,
+            });
+          }
           if (result.is_new) {
             added++;
-            results.push({ profile_id: entry.id, name: result.name, status: "added", character_id: result.id, reason: "" });
+            results.push({ profile_id: entry.id, name: result.name, status: "added", character_id: result.id, reason: "", image_failed: result.image_failed, image_status: result.image_status, image_reason: result.image_reason });
           } else {
             updated++;
-            results.push({ profile_id: entry.id, name: result.name, status: "updated", character_id: result.id, reason: "" });
+            results.push({ profile_id: entry.id, name: result.name, status: "updated", character_id: result.id, reason: "", image_failed: result.image_failed, image_status: result.image_status, image_reason: result.image_reason });
           }
           // 同一バッチ内で後続エントリが同じキャラを再照合しても壊れない
           // よう、照合マップへ反映しておく（取り込み後の行は importOneProfile
@@ -5982,11 +6019,16 @@ export const Actions = {
             status: "failed",
             character_id: null,
             reason: e instanceof Error ? e.message : String(e),
+            image_failed: false,
+            image_status: "failed",
+            // 取り込み自体が例外で失敗した項目は、理由コード import_error を
+            // 入れる（null のままだと「画像は問題なし」と誤読されるため）。
+            image_reason: "import_error",
           });
         }
       }
       ctx.invalidateQueries();
-      return { added, updated, skipped, failed, results };
+      return { added, updated, skipped, failed, image_failed_count: imageFailures.length, image_failures: imageFailures, results };
     },
   }),
 

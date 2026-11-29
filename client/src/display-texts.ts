@@ -326,6 +326,7 @@ export const TEXTS = {
     doneNote: (note: string) => (note ? note : IMPORT_DONE),
     failedNote: (note: string) => (note ? note : IMPORT_FAILED),
     dismissAria: "取り込み結果の表示を閉じる",
+    imageFailedNotice: (count: number) => `画像を取得できなかったキャラが${count}件あります`,
   },
 
   // ------------------------------------------------------------ カテゴリのアバター管理への反映
