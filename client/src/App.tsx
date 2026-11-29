@@ -154,6 +154,28 @@ function useImportStatus() {
   return { importKick, importStatus, now };
 }
 
+/**
+ * カテゴリのアバター管理への反映の状態まわり（取り込みシートで使用）:
+ * キックと状態のポーリング。useImportStatus と同じ形で、反映中は
+ * 経過表示用の現在時刻も返す。
+ */
+function useCategoryPushStatus() {
+  const queryClient = useQueryClient();
+  const pushKick = useMutation({
+    mutationFn: async () => await api.requestCategoryPush({}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["category-push-status"] });
+    },
+  });
+  const pushStatus = useQuery({
+    queryKey: ["category-push-status"],
+    queryFn: () => api.getCategoryPushStatus({}),
+    refetchInterval: (q) => (q.state.data?.state === "running" ? 5000 : 15000),
+  });
+  const now = useNow(pushStatus.data?.state === "running");
+  return { pushKick, pushStatus, now };
+}
+
 // チャット画面のレイアウト固定（v1.16 で整理）: 対策は次の2つだけに絞る。
 // (1) チャット画面表示中は body のスクロールを止める（このフック）。
 //     あわせて theme.css の overscroll-behavior: none で引っ張り更新を消す。
@@ -277,12 +299,15 @@ function UnrepliedBadge({ count, status }: { count: number; status: string }) {
 
 /**
  * 「自動：N」バッジ（一覧の個人行／カード・グループ行で共用）。
- * 自動投稿が有効で、残り回数（上限3回から連続自動投稿回数を引いた数）が
- * 1回以上ある時だけ表示する。残りが0になったら自動がオンでも表示しない
- * （行の枠色も通常に戻る。枠色側の判定は autoFrameActive を使う）。
+ * 自動投稿が実際に発火し得る状態（サーバ側の auto_topic_active: 自動が
+ * オンで、最後の発言がキャラ側で、最後のリクエストが失敗しておらず、
+ * 残り回数が残っている）の時だけ表示する。発言がまだ無い会話など、
+ * 設定がオンでも発火しない状況では表示しない。残り回数（上限3回から
+ * 連続自動投稿回数を引いた数）が0になったら表示しない（行の枠色も
+ * 通常に戻る。枠色側の判定は autoFrameActive を使う）。
  */
-function AutoRemainingBadge({ enabled, remaining }: { enabled: boolean; remaining: number }) {
-  if (!enabled || remaining <= 0) return null;
+function AutoRemainingBadge({ active, remaining }: { active: boolean; remaining: number }) {
+  if (!active || remaining <= 0) return null;
   return (
     <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }}>
       {T.home.autoOnBadge(remaining)}
@@ -291,8 +316,8 @@ function AutoRemainingBadge({ enabled, remaining }: { enabled: boolean; remainin
 }
 
 /** 一覧の行に「自動」の枠色を付けるかどうか（バッジの表示条件と同一）。 */
-function autoFrameActive(enabled: boolean, remaining: number): boolean {
-  return enabled && remaining > 0;
+function autoFrameActive(active: boolean, remaining: number): boolean {
+  return active && remaining > 0;
 }
 
 function RequestBanner({ request, isGroup }: { request: RequestInfo; isGroup?: boolean }) {
@@ -3582,7 +3607,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
         // グループ一覧と同じく、自動が有効で残り回数が残っている間だけ
         // 明るい青の枠を付ける。残り0では通常表示に戻る（透明な枠で幅を
         // そろえ、枠の有無でレイアウトがずれないようにする）。
-        border: autoFrameActive(c.auto_topic_enabled, c.auto_topic_remaining)
+        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
           ? "2px solid var(--auto-frame)"
           : "2px solid transparent",
       }}
@@ -3600,7 +3625,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-center gap-2">
             <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
-            <AutoRemainingBadge enabled={c.auto_topic_enabled} remaining={c.auto_topic_remaining} />
+            <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
           </span>
           {c.last_message_preview !== "" && (
             <span className="truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
@@ -3629,7 +3654,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
       style={{
         background: "var(--surface)",
         // 簡易表示の行と同じく、自動の残り回数が残っている間だけ枠を付ける。
-        border: autoFrameActive(c.auto_topic_enabled, c.auto_topic_remaining)
+        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
           ? "2px solid var(--auto-frame)"
           : "2px solid transparent",
       }}
@@ -3646,7 +3671,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
         </span>
         <span className="flex w-full min-w-0 items-center justify-center gap-2">
           <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
-          <AutoRemainingBadge enabled={c.auto_topic_enabled} remaining={c.auto_topic_remaining} />
+          <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
         </span>
         {c.last_message_preview !== "" && (
           <span className="w-full truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
@@ -3923,7 +3948,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
                   // 戻る（スケジュールの枠色はそのまま効く）。どちらも無い
                   // グループは従来通り枠なし（透明な枠で幅だけそろえ、
                   // 有効な行とレイアウトがずれないようにする）。
-                  border: autoFrameActive(g.auto_topic_enabled, g.auto_topic_remaining)
+                  border: autoFrameActive(g.auto_topic_active, g.auto_topic_remaining)
                     ? "2px solid var(--auto-frame)"
                     : g.scheduled
                       ? "2px solid var(--schedule-frame)"
@@ -3944,7 +3969,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
                   <span className="min-w-0 flex-1">
                     <span className="flex min-w-0 items-center gap-2">
                       <span className="font-display block truncate font-bold" style={{ color: "var(--text)" }}>{g.name}</span>
-                      <AutoRemainingBadge enabled={g.auto_topic_enabled} remaining={g.auto_topic_remaining} />
+                      <AutoRemainingBadge active={g.auto_topic_active} remaining={g.auto_topic_remaining} />
                       {g.scheduled ? (
                         <span
                           className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold"
@@ -5138,6 +5163,7 @@ function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onCreateNe
     }
   };
   const { importKick, importStatus, now: sheetNow } = useImportStatus();
+  const { pushKick, pushStatus, now: pushNow } = useCategoryPushStatus();
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.importSheet.title}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
@@ -5233,6 +5259,36 @@ function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onCreateNe
           )}
           {importKick.isSuccess && importStatus.data?.state !== "running" && importStatus.data?.state !== "done" && importStatus.data?.state !== "failed" && (
             <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.home.importStartedShort}</p>
+          )}
+        </div>
+        <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+          <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.categoryPush.desc}</p>
+          <button
+            type="button"
+            onClick={() => pushKick.mutate()}
+            disabled={pushKick.isPending || pushStatus.data?.state === "running"}
+            className="mt-2 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {pushStatus.data?.state === "running" ? T.categoryPush.running : T.categoryPush.button}
+          </button>
+          {pushStatus.data?.state === "running" && (
+            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">
+              {T.categoryPush.runningBanner(
+                pushStatus.data.started_at
+                  ? formatElapsed(elapsedSecondsSince(pushStatus.data.started_at, pushNow))
+                  : "",
+              )} {T.categoryPush.runningNote}
+            </p>
+          )}
+          {pushStatus.data?.state === "done" && (
+            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">{T.categoryPush.doneBanner(pushStatus.data.note)}</p>
+          )}
+          {pushStatus.data?.state === "failed" && (
+            <p className="mt-2 text-xs" style={{ color: "var(--danger)" }} role="alert">{T.categoryPush.failedBanner(pushStatus.data.note)}</p>
+          )}
+          {pushKick.isSuccess && pushStatus.data?.state !== "running" && pushStatus.data?.state !== "done" && pushStatus.data?.state !== "failed" && (
+            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.categoryPush.started}</p>
           )}
         </div>
       </div>

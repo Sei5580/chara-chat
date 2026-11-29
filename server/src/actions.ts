@@ -1906,6 +1906,83 @@ async function kickImport(ctx: Ctx, db: Db): Promise<boolean> {
   }
 }
 
+// ------------------------------------------------------- カテゴリのアバター管理への反映（ローカル改善）
+// キャラチャット側で登録されているカテゴリ割り当てを、アバター総合管理の
+// 同名プロファイルへ適用する一方向の反映。状態は取り込みと別に meta へ
+// 保持する（catpush_state / catpush_started_at / catpush_finished_at /
+// catpush_note）。実施は仲介タスクが担い、名前パスの解決（同名・同親の
+// 再利用、無い階層の作成）と割り当て置き換えはアバター管理側の既存
+// アクション（listCategories / createCategory / setProfileCategories）で
+// 行う。キャラの設定本文や画像には一切触れない（カテゴリだけを運ぶ）。
+
+const CATEGORY_PUSH_MESSAGE = [
+"「キャラチャット」アプリ（スペース slug: kiyaratiyatuto）で登録されているカテゴリ割り当てを、「アバター総合管理」アプリ（スペース slug: abatazong-he-guan-li）の同名プロファイルへ適用してください。キャラチャット側の割り当てが正であり、アバター管理側の割り当てはそれに合わせて置き換えます。プロファイルの設定本文・画像など、カテゴリ以外には一切触れないでください。手順は次の通りです。",
+"",
+"手順:",
+"1. 割り当て一覧の取得: artifact.invoke_action で slug=kiyaratiyatuto の listCharacterCategoryAssignments({}) を1回だけ呼び、カテゴリが1つ以上割り当てられているキャラの一覧（各要素は name と categories。categories は名前パスの配列の配列で、例: [[\"ゲーム\",\"任天堂\",\"マリオ\"],[\"アニメ\",\"涼宮ハルヒ\"]]）を得る。対象が0件なら、適用するものが無い旨を短く報告し、手順5の結果報告（適用0件・スキップ0件・新規作成カテゴリ0件）だけを行って終了する。",
+"2. アバター管理側の現状取得: artifact.invoke_action で slug=abatazong-he-guan-li の listProfileStubs({})（各要素は id・name・updated_at）と listCategories({})（各要素は id・name・parent_id の隣接リスト）を、それぞれ1回だけ呼ぶ。カテゴリツリーは parent_id を辿って組み立てること。",
+"3. キャラごとに適用する（手順1の全キャラについて繰り返す）:",
+"   a. name が完全一致するプロファイルを手順2の一覧から探す。見つからないキャラはスキップする（プロファイルを新規作成してはならない）。同名のプロファイルが複数ある場合は、その全てに同じ割り当てを適用する。",
+"   b. キャラの各カテゴリパスを、アバター管理側のツリーでルートから辿って解決する。各階層で「同じ親の下に同名のカテゴリ」があればその id を使い、無い階層は createCategory({name: その階層の名前, parent_id: 親の id（ルートなら null）}) で作成する。作成したカテゴリは、この後のキャラの解決でも使い回すこと（同じパスを二重に作らない）。",
+"   c. 解決した一番深いカテゴリの id の配列（重複は除く）で setProfileCategories({profile_id: プロファイルの id, category_ids: その配列}) を呼び、そのプロファイルの割り当てを置き換える。",
+"4. 失敗したキャラ（同名プロファイルが無い場合を除く）があっても、残りのキャラの適用は続けること。スキップ（同名なし）は失敗に数えない。",
+"5. 結果報告（必須）: slug=kiyaratiyatuto の reportCategoryPushResult({ok, note}) を必ず呼んでから終了する。note には適用したプロファイル数・スキップしたキャラ数・新規作成したカテゴリ数を必ず含めること（例: 「適用 12件・スキップ 2件・新規作成カテゴリ 3件」）。失敗したキャラが1件以上ある場合は、その名前と理由も note に含め、ok=false とする。失敗が無ければ ok=true とする。あわせて、適用・スキップ・失敗の内訳を短く報告する。",
+].join("\n");
+
+type CategoryPushStatusData = ImportStatusData;
+
+async function writeCategoryPushStatus(
+  db: Db,
+  state: "running" | "done" | "failed",
+  note: string,
+  opts?: { startedAt?: number; clearFinished?: boolean },
+) {
+  await setMeta(db, "catpush_state", state);
+  if (opts?.startedAt !== undefined) await setMeta(db, "catpush_started_at", String(opts.startedAt));
+  await setMeta(db, "catpush_finished_at", opts?.clearFinished ? "" : String(Date.now()));
+  await setMeta(db, "catpush_note", note);
+}
+
+async function readCategoryPushStatus(db: Db): Promise<CategoryPushStatusData> {
+  const m = await getMetaMany(db, ["catpush_state", "catpush_started_at", "catpush_finished_at", "catpush_note"]);
+  const rawState = m.get("catpush_state") ?? "";
+  const startedRaw = Number(m.get("catpush_started_at") || "0");
+  const finishedRaw = Number(m.get("catpush_finished_at") || "0");
+  const note = m.get("catpush_note") ?? "";
+  const state: CategoryPushStatusData["state"] =
+    rawState === "running" || rawState === "done" || rawState === "failed" ? rawState : "idle";
+  if (state === "running" && startedRaw > 0 && Date.now() - startedRaw > IMPORT_TIMEOUT_MS) {
+    const timeoutNote = "カテゴリ反映が20分以上終わらなかったため、時間切れとして終了しました。もう一度お試しください。";
+    await writeCategoryPushStatus(db, "failed", timeoutNote);
+    return {
+      state: "failed",
+      started_at: new Date(startedRaw).toISOString(),
+      finished_at: new Date().toISOString(),
+      note: timeoutNote,
+    };
+  }
+  return {
+    state,
+    started_at: startedRaw > 0 ? new Date(startedRaw).toISOString() : null,
+    finished_at: finishedRaw > 0 ? new Date(finishedRaw).toISOString() : null,
+    note: state === "idle" ? "" : note,
+  };
+}
+
+async function kickCategoryPush(ctx: Ctx, db: Db): Promise<boolean> {
+  const current = await readCategoryPushStatus(db);
+  if (current.state === "running") return false;
+  const now = Date.now();
+  await writeCategoryPushStatus(db, "running", "", { startedAt: now, clearFinished: true });
+  try {
+    await ctx.agent.spawnTask(CATEGORY_PUSH_MESSAGE);
+    return true;
+  } catch {
+    await writeCategoryPushStatus(db, "failed", "カテゴリ反映の開始に失敗しました。もう一度お試しください。");
+    return false;
+  }
+}
+
 // ------------------------------------------------------- 自動（旧称: 自動議題／ローカル改善#6）
 //
 // 「自動」は上流リポジトリに無いローカル改善。1対1・グループの両方で、
@@ -2251,6 +2328,28 @@ async function sweepStaleTopics(ctx: Ctx, db: Db) {
     }
   }
   if (kicked) ctx.invalidateQueries();
+}
+
+/**
+ * 一覧の「自動」タグ表示条件（listHome の auto_topic_active）: 自動投稿の
+ * 走査（scanAutoTopics）が投下対象にする条件のうち、時間経過だけに依存
+ * するもの（最後の発言から30分経過、議題失敗後の30分クールダウン）と
+ * 一時的な実行中状態（返信待ち・議題準備中）を除いた判定。発言がまだ無い
+ * 会話・最後の発言が利用者側の会話・最後のリクエストが failed の会話は、
+ * 設定がオンでもこのままでは発火しないため false になる。
+ */
+function autoTopicActive(args: {
+  enabled: number;
+  count: number;
+  lastIsCharacter: boolean;
+  latestStatus: string | null;
+}): boolean {
+  return (
+    args.enabled === 1 &&
+    args.count < TOPIC_MAX_AUTO &&
+    args.lastIsCharacter &&
+    args.latestStatus !== "failed"
+  );
 }
 
 /**
@@ -3074,6 +3173,15 @@ auto_topic_enabled: z.boolean(),
 // から現在の連続自動投稿回数（auto_topic_count）を引いたもの。0未満には
 // ならない。自動がオンでも残り0なら一覧では通常表示に戻すために使う。
 auto_topic_remaining: z.number(),
+// 自動投稿が実際に発火し得る状態かどうか（一覧の「自動：N」タグと枠色の
+// 表示条件）。自動投稿の走査（scanAutoTopics）が投下対象にする条件のうち、
+// 時間経過だけに依存するもの（最後の発言から30分経過・議題失敗後の
+// クールダウン）を除いたもの: 自動がオン、残り回数が1以上、最後の発言が
+// 存在してキャラ側であること、最後のリクエストが failed でないこと。
+// 発言がまだ無い会話や、最後の発言が利用者側の会話は、設定がオンでも
+// 永遠に発火しないため false になる（オンという設定自体は
+// auto_topic_enabled が別に返す）。
+auto_topic_active: z.boolean(),
 });
 
 const requestInfoOut = z.object({
@@ -3286,6 +3394,12 @@ type TargetHomeStats = {
   // 発言が無い会話では本文は空文字。
   lastMessagePreview: string;
   lastMessageSpeaker: string;
+  // 最後の発言がキャラ側かどうか（発言が無い会話では false）。自動投稿の
+  // 走査（scanAutoTopics）は「最後の発言がキャラ側」の会話にしか投下
+  // しないため、一覧の「自動」タグ表示条件（auto_topic_active）の材料に
+  // する。判定は走査側と同一（1対1は speaker="character"、グループは
+  // kind="character"）。
+  lastIsCharacter: boolean;
 };
 
 /** 一覧プレビュー用に発言本文を整える: 空白・改行の連続を1つの空白へ畳み、
@@ -3313,6 +3427,7 @@ async function chatHomeStats(db: Db, c: CharacterRow): Promise<TargetHomeStats> 
     lastActivityAt: lastActivityFromRows(rows, null),
     lastMessagePreview: lastRow ? previewText(lastRow.body) : "",
     lastMessageSpeaker: "",
+    lastIsCharacter: lastRow?.speaker === "character",
   };
 }
 
@@ -3337,6 +3452,7 @@ async function groupHomeStats(db: Db, g: GroupRow): Promise<TargetHomeStats> {
     // キャラ発言（なりきり発言を含む）の時だけ発言者名を付け、それ以外
     // （利用者自身の発言・ナレーション・raw）は名前なしで本文だけ見せる。
     lastMessageSpeaker: lastRow && lastRow.kind === "character" ? lastRow.speakerName : "",
+    lastIsCharacter: lastRow?.kind === "character",
   };
 }
 
@@ -4246,6 +4362,9 @@ export const Actions = {
           // 自動投稿の残り回数（characters 側と同じ意味）。自動がオンでも
           // 残り0なら一覧の枠色とバッジは付けず、通常表示に戻す。
           auto_topic_remaining: z.number(),
+          // 自動投稿が実際に発火し得る状態かどうか（characters 側と
+          // 同じ意味）。一覧の「自動：N」バッジと枠色はこの値で表示する。
+          auto_topic_active: z.boolean(),
           // このグループを対象にするスケジュール（既存グループ型）が1個以上
           // あるかどうか。一覧で自動より暗い青の枠色と「スケジュール」の
           // バッジを付けて見分けるために使う（自動と両方ある時は自動の
@@ -4291,6 +4410,12 @@ export const Actions = {
           last_message_preview: stats.lastMessagePreview,
           auto_topic_enabled: c.autoTopicEnabled === 1,
           auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - c.autoTopicCount),
+          auto_topic_active: autoTopicActive({
+            enabled: c.autoTopicEnabled,
+            count: c.autoTopicCount,
+            lastIsCharacter: stats.lastIsCharacter,
+            latestStatus: active?.status ?? latest?.status ?? null,
+          }),
         });
       }
       const groupRows = await db.select().from(schema.groups).orderBy(asc(schema.groups.id));
@@ -4320,6 +4445,12 @@ export const Actions = {
           reviewing: info.reviewing,
           auto_topic_enabled: g.autoTopicEnabled === 1,
           auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - g.autoTopicCount),
+          auto_topic_active: autoTopicActive({
+            enabled: g.autoTopicEnabled,
+            count: g.autoTopicCount,
+            lastIsCharacter: stats.lastIsCharacter,
+            latestStatus: active?.status ?? latest?.status ?? null,
+          }),
           scheduled: scheduledGroupIds.has(g.id),
           first_unread_seq: stats.firstUnreadSeq,
           last_activity_at: stats.lastActivityAt ?? g.createdAt.toISOString(),
@@ -5291,6 +5422,74 @@ export const Actions = {
     async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
       const db = getDb(ctx);
       await writeImportStatus(db, args.ok ? "done" : "failed", args.note);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  listCharacterCategoryAssignments: defineAction({
+    description: "カテゴリのアバター管理への反映用: カテゴリが1つ以上割り当てられている全キャラについて、名前（name）と現在のカテゴリ割り当てを共通JSON形式の categories（名前パスの配列の配列、直接付けた一番深いカテゴリだけ）で返します。カテゴリ未割り当てのキャラは含みません。読み取り専用です。",
+    request: z.object({}),
+    response: z.object({
+      assignments: z.array(
+        z.object({
+          name: z.string(),
+          categories: z.array(z.array(z.string())),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      const chars = await db.select().from(schema.characters).orderBy(asc(schema.characters.id));
+      const catRows = await allCategoryRows(db);
+      const catMap = await categoryIdsByCharacter(db);
+      const assignments: { name: string; categories: string[][] }[] = [];
+      for (const c of chars) {
+        const ids = catMap.get(c.id) ?? [];
+        if (ids.length === 0) continue;
+        assignments.push({ name: c.name, categories: ids.map((id) => categoryNamePath(catRows, id)) });
+      }
+      return { assignments };
+    },
+  }),
+
+  requestCategoryPush: defineAction({
+    description: "キャラチャット側で登録されているカテゴリ割り当てを、アバター総合管理アプリの同名プロファイルへ適用する仲介タスクを起動します（名前パスの解決と割り当て置き換えは仲介がアバター管理側の既存アクションで行います）。反映中は二重起動しません。",
+    request: z.object({}),
+    response: okResponse,
+    async handler(ctx): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      await kickCategoryPush(ctx, db);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getCategoryPushStatus: defineAction({
+    description: "カテゴリのアバター管理への反映の状態を返します（idle / running / done / failed、開始・終了時刻、適用・スキップ件数などを含む報告文）。running のまま20分を超えた場合は時間切れとして failed に確定させて返します。",
+    request: z.object({}),
+    response: z.object({
+      state: z.enum(["idle", "running", "done", "failed"]),
+      started_at: z.string().nullable(),
+      finished_at: z.string().nullable(),
+      note: z.string(),
+    }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      return readCategoryPushStatus(db);
+    },
+  }),
+
+  reportCategoryPushResult: defineAction({
+    description: "カテゴリ反映の仲介用: 反映の完了・失敗を記録します。note には適用したプロファイル数・スキップしたキャラ数・新規作成したカテゴリ数を必ず含めてください。記録された状態は getCategoryPushStatus で取得でき、キャラ追加シートに表示されます。",
+    request: z.object({
+      ok: z.boolean(),
+      note: z.string().trim().max(2000).default(""),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      await writeCategoryPushStatus(db, args.ok ? "done" : "failed", args.note);
       ctx.invalidateQueries();
       return { ok: true };
     },
