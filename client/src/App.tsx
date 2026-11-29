@@ -3565,7 +3565,12 @@ function HomeView({ go }: { go: (v: View) => void }) {
           <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={40} />
           <UnreadBadge count={c.unread_count} size="sm" />
         </span>
-        <span className="font-display min-w-0 flex-1 truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+          {c.last_message_preview !== "" && (
+            <span className="truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
+          )}
+        </span>
         {showChip && <CategoryChips ids={c.category_ids} nameById={categoryNameById} align="end" />}
         <StatusBadge status={c.request_status} reviewing={c.reviewing} />
         <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
@@ -3595,6 +3600,9 @@ function HomeView({ go }: { go: (v: View) => void }) {
           <UnreadBadge count={c.unread_count} size="lg" />
         </span>
         <span className="font-display w-full truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+        {c.last_message_preview !== "" && (
+          <span className="w-full truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
+        )}
         {showChip && <CategoryChips ids={c.category_ids} nameById={categoryNameById} align="center" />}
         <span className="flex items-center gap-1">
           <StatusBadge status={c.request_status} reviewing={c.reviewing} />
@@ -3905,6 +3913,11 @@ function HomeView({ go }: { go: (v: View) => void }) {
                     <span className="block truncate text-xs" style={{ color: "var(--dim)" }}>
                       {g.status === "dissolved" ? T.home.groupDissolved : g.member_names.join("・")}
                     </span>
+                    {g.last_message_preview !== "" && (
+                      <span className="block truncate text-sm" style={{ color: "var(--dim)" }}>
+                        {g.last_message_speaker !== "" ? `${g.last_message_speaker}：${g.last_message_preview}` : g.last_message_preview}
+                      </span>
+                    )}
                   </span>
                   {g.unread_count > 0 && (
                     <span

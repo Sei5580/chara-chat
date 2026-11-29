@@ -3064,6 +3064,10 @@ first_unread_seq: z.number().nullable(),
 // 一覧の「最近使用した順」用: そのキャラとの1対1で最後に発言があった時刻
 // （利用者・キャラどちらでも可）。会話が無い場合は null。
 last_activity_at: z.string().nullable(),
+// 最後の発言のプレビュー（一覧用、LINE風）: その会話の最後の発言本文を
+// 空白・改行を1つの空白へ畳んで先頭200文字までにしたもの。発言が無い
+// 場合は空文字。表示側は行幅に収まらない分を「…」で省略する。
+last_message_preview: z.string(),
 // 自動議題の自動投稿がオンかどうか（ローカル改善）。設定メニューの初期値用。
 auto_topic_enabled: z.boolean(),
 });
@@ -3192,23 +3196,38 @@ type TargetHomeStats = {
   unreadCount: number;
   firstUnreadSeq: number | null;
   lastActivityAt: string | null;
+  // 最後の発言のプレビュー（一覧用）: 本文（空白・改行を畳み先頭200文字まで）と、
+  // グループでキャラ発言の場合の発言者表示名（それ以外は空文字）。
+  // 発言が無い会話では本文は空文字。
+  lastMessagePreview: string;
+  lastMessageSpeaker: string;
 };
+
+/** 一覧プレビュー用に発言本文を整える: 空白・改行の連続を1つの空白へ畳み、
+ * 前後の空白を取り除き、先頭200文字までに切り詰める（表示側の省略は別途
+ * 行幅で行うため、ここでの切り詰めは転送量の上限としてだけ働く）。 */
+function previewText(body: string): string {
+  return body.replace(/\s+/g, " ").trim().slice(0, 200);
+}
 
 /** 一覧用: 1対1の発言を1回だけ読み、未返信数・未読数・先頭未読・最終活動を同じ行集合から算出する。 */
 async function chatHomeStats(db: Db, c: CharacterRow): Promise<TargetHomeStats> {
   const doneUpto = await lastDoneUpto(db, "chat", c.id);
   const rows = await db
-    .select({ seq: schema.messages.seq, speaker: schema.messages.speaker, createdAt: schema.messages.createdAt })
+    .select({ seq: schema.messages.seq, speaker: schema.messages.speaker, body: schema.messages.body, createdAt: schema.messages.createdAt })
     .from(schema.messages)
     .where(eq(schema.messages.characterId, c.id))
     .orderBy(asc(schema.messages.seq));
   const un = unrepliedFromRows(rows.filter((r) => r.speaker === "user"), doneUpto);
   const unread = unreadFromRows(rows.filter((r) => r.speaker === "character"), c.lastReadSeq);
+  const lastRow = rows[rows.length - 1];
   return {
     unrepliedCount: un.count,
     unreadCount: unread.count,
     firstUnreadSeq: unread.firstSeq,
     lastActivityAt: lastActivityFromRows(rows, null),
+    lastMessagePreview: lastRow ? previewText(lastRow.body) : "",
+    lastMessageSpeaker: "",
   };
 }
 
@@ -3216,18 +3235,23 @@ async function chatHomeStats(db: Db, c: CharacterRow): Promise<TargetHomeStats> 
 async function groupHomeStats(db: Db, g: GroupRow): Promise<TargetHomeStats> {
   const doneUpto = await lastDoneUpto(db, "group", g.id);
   const rows = await db
-    .select({ seq: schema.groupMessages.seq, kind: schema.groupMessages.kind, createdAt: schema.groupMessages.createdAt })
+    .select({ seq: schema.groupMessages.seq, kind: schema.groupMessages.kind, speakerName: schema.groupMessages.speakerName, body: schema.groupMessages.body, createdAt: schema.groupMessages.createdAt })
     .from(schema.groupMessages)
     .where(eq(schema.groupMessages.groupId, g.id))
     .orderBy(asc(schema.groupMessages.seq));
   const un = unrepliedFromRows(rows.filter((r) => r.kind === "user"), doneUpto);
   // ナレーション（v3.1）も通常発言と同じく未読に数える。
   const unread = unreadFromRows(rows.filter((r) => r.kind === "character" || r.kind === "narration"), g.lastReadSeq);
+  const lastRow = rows[rows.length - 1];
   return {
     unrepliedCount: un.count,
     unreadCount: unread.count,
     firstUnreadSeq: unread.firstSeq,
     lastActivityAt: lastActivityFromRows(rows, g.createdAt) ?? g.createdAt.toISOString(),
+    lastMessagePreview: lastRow ? previewText(lastRow.body) : "",
+    // キャラ発言（なりきり発言を含む）の時だけ発言者名を付け、それ以外
+    // （利用者自身の発言・ナレーション・raw）は名前なしで本文だけ見せる。
+    lastMessageSpeaker: lastRow && lastRow.kind === "character" ? lastRow.speakerName : "",
   };
 }
 
@@ -4136,6 +4160,11 @@ export const Actions = {
           // 一覧の更新順ソート用（設計書 v2.0 / A）: 最終発言時刻（自動生成分も
           // 含む）。発言が無い場合はグループ作成時刻で代用する。
           last_activity_at: z.string(),
+          // 最後の発言のプレビュー（一覧用、LINE風）: 最後の発言本文（空白・
+          // 改行を畳んで先頭200文字まで）と、キャラ発言の時の発言者表示名
+          // （それ以外は空文字）。発言が無い場合は本文は空文字。
+          last_message_preview: z.string(),
+          last_message_speaker: z.string(),
         }),
       ),
     }),
@@ -4164,6 +4193,7 @@ export const Actions = {
           category_ids: catIds,
           first_unread_seq: stats.firstUnreadSeq,
           last_activity_at: stats.lastActivityAt,
+          last_message_preview: stats.lastMessagePreview,
           auto_topic_enabled: c.autoTopicEnabled === 1,
         });
       }
@@ -4196,6 +4226,8 @@ export const Actions = {
           scheduled: scheduledGroupIds.has(g.id),
           first_unread_seq: stats.firstUnreadSeq,
           last_activity_at: stats.lastActivityAt ?? g.createdAt.toISOString(),
+          last_message_preview: stats.lastMessagePreview,
+          last_message_speaker: stats.lastMessageSpeaker,
         });
       }
       const savedSortRaw = await getMeta(db, "pref_char_sort");
