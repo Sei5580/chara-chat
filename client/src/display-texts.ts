@@ -33,7 +33,7 @@ const REVIEW_DIFF_HEADING = (n: number) => `設定の差分（${n}件）`;
 // グループ名の表示（スケジュール一覧と「自動」シートで共通）。
 const GROUP_TARGET_NAME = (name: string) => `グループ「${name}」`;
 // 「自動」の設定まわりの見出し（メニュー・シート・グループメニューで共通）。
-const AUTO_TOPIC_SETTINGS = "自動の設定";
+const AUTO_TOPIC_SETTINGS = "自動設定";
 
 export const TEXTS = {
   // ------------------------------------------------------------ 共通
@@ -495,7 +495,7 @@ export const TEXTS = {
     groupDeleteDesc: GROUP_DELETE_DESC,
     groupDeleteFailed: "グループの削除に失敗しました",
     groupDissolved: "解散済み（ログの閲覧のみ）",
-    // 一覧（個人・グループ共通）で「自動の設定」が有効で、自動投稿の
+    // 一覧（個人・グループ共通）で「自動設定」が有効で、自動投稿の
     // 残り回数が1回以上ある行に付ける表示。「自動：N」の N は残り回数。
     // 残りが0になった行にはバッジも枠色も付けず、通常表示に戻す
     // （表示側で出し分けるため、ここでは残り回数を受け取る関数にする）。

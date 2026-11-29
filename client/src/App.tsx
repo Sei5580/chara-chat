@@ -460,7 +460,7 @@ function GuestMobToggles({
 const UNRELATED_LEVELS = ["none", "sometimes", "often", "always"] as const;
 type UnrelatedFrequency = (typeof UNRELATED_LEVELS)[number];
 
-/** 頻度スライダーとリクエスト欄（「自動の設定」とスケジュールの
+/** 頻度スライダーとリクエスト欄（「自動設定」とスケジュールの
  *  「自動化の設定」で共用）。値は親が保持し、ここは表示と入力だけを担う。 */
 function AutoTopicFrequencyAndRequest({
   unrelatedIdx,
@@ -3914,7 +3914,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
                 className="relative flex w-full items-center gap-2 rounded-3xl p-4"
                 style={{
                   background: "var(--surface)",
-                  // 「自動の設定」が有効で自動投稿の残り回数が残っている
+                  // 「自動設定」が有効で自動投稿の残り回数が残っている
                   // グループ、またはそのグループを対象にするスケジュールが
                   // 1個以上あるグループは、枠色を少し変えて一覧から分かる
                   // ようにする。自動は明るい青、スケジュールはそれより暗い
@@ -6028,7 +6028,7 @@ function RoleplaySheet({
   );
 }
 
-/** グループ設定メニュー（グループ画面の「設定」ボタンから開く）。項目は「名前を変える」「参加者を変える」「生成内容の設定」「全文出力」「グループを削除」の5つ。「自動の設定」は設定一覧には置かず、グループ画面上部のボタンから直接開く。フレーバーは設定一覧には置かず、グループ画面上部のボタンから開くシートで選ぶ。履歴の使用設定も設定一覧には無く、グループ画面上部のタブで切り替える。 */
+/** グループ設定メニュー（グループ画面の「設定」ボタンから開く）。項目は「名前を変える」「参加者を変える」「生成内容の設定」「全文出力」「グループを削除」の5つ。「自動設定」は設定一覧には置かず、グループ画面上部のボタンから直接開く。フレーバーは設定一覧には置かず、グループ画面上部のボタンから開くシートで選ぶ。履歴の使用設定も設定一覧には無く、グループ画面上部のタブで切り替える。 */
 function GroupMenuSheet({
   groupName,
   onClose,
