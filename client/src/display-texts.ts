@@ -813,6 +813,7 @@ export const TEXTS = {
     autoTopic: AUTO_TOPIC_SETTINGS,
     autoTopicDesc:
       "トークの前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します（このキャラとの会話だけの設定です）",
+    exportDesc: "このチャットとの全履歴をプレーンテキストで表示し、全文コピーできます",
     clearHistory: "チャット履歴を削除",
     clearHistoryDesc: "このキャラクターとの会話ログを全て消します（元には戻せません）",
   },
@@ -851,6 +852,7 @@ export const TEXTS = {
     autoTopic: AUTO_TOPIC_SETTINGS,
     autoTopicDesc:
       "トーク前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します。",
+    exportDesc: "このグループの全履歴をプレーンテキストで表示し、全文コピーできます",
     deleteGroup: "グループを削除",
     deleteGroupDesc: GROUP_DELETE_DESC,
   },

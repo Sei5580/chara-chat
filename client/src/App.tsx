@@ -5590,11 +5590,16 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowExport(true)}
+              onClick={() => setShowChatAutoTopic(true)}
+              aria-pressed={data.auto_topic_enabled}
               className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap"
-              style={{ background: "var(--surface)", color: "var(--dim)" }}
+              style={
+                data.auto_topic_enabled
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
             >
-              {T.chat.export}
+              {T.chatMenu.autoTopic}
             </button>
             <button
               type="button"
@@ -5857,9 +5862,9 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
           titleTruncate
           items={[
             {
-              label: T.chatMenu.autoTopic,
-              description: T.chatMenu.autoTopicDesc,
-              onSelect: () => { setShowChatMenu(false); setShowChatAutoTopic(true); },
+              label: T.chat.export,
+              description: T.chatMenu.exportDesc,
+              onSelect: () => { setShowChatMenu(false); setShowExport(true); },
             },
             {
               label: T.chatMenu.clearHistory,
@@ -6023,14 +6028,14 @@ function RoleplaySheet({
   );
 }
 
-/** グループ設定メニュー（グループ画面の「設定」ボタンから開く）。項目は「名前を変える」「参加者を変える」「生成内容の設定」「自動の設定」「グループを削除」の5つ。フレーバーは設定一覧には置かず、グループ画面上部のボタンから開くシートで選ぶ。履歴の使用設定も設定一覧には無く、グループ画面上部のタブで切り替える。 */
+/** グループ設定メニュー（グループ画面の「設定」ボタンから開く）。項目は「名前を変える」「参加者を変える」「生成内容の設定」「全文出力」「グループを削除」の5つ。「自動の設定」は設定一覧には置かず、グループ画面上部のボタンから直接開く。フレーバーは設定一覧には置かず、グループ画面上部のボタンから開くシートで選ぶ。履歴の使用設定も設定一覧には無く、グループ画面上部のタブで切り替える。 */
 function GroupMenuSheet({
   groupName,
   onClose,
   onRename,
   onEditMembers,
   onGuestMob,
-  onAutoTopic,
+  onExport,
   onDelete,
 }: {
   groupName: string;
@@ -6038,14 +6043,14 @@ function GroupMenuSheet({
   onRename: () => void;
   onEditMembers: () => void;
   onGuestMob: () => void;
-  onAutoTopic: () => void;
+  onExport: () => void;
   onDelete: () => void;
 }) {
   const items: { label: string; description: string; danger?: boolean; onSelect: () => void }[] = [
     { label: T.groupMenu.rename, description: T.groupMenu.renameDesc, onSelect: onRename },
     { label: T.groupMenu.editMembers, description: T.groupMenu.editMembersDesc, onSelect: onEditMembers },
     { label: T.groupMenu.guestMob, description: T.groupMenu.guestMobDesc, onSelect: onGuestMob },
-    { label: T.groupMenu.autoTopic, description: T.groupMenu.autoTopicDesc, onSelect: onAutoTopic },
+    { label: T.group.export, description: T.groupMenu.exportDesc, onSelect: onExport },
     { label: T.groupMenu.deleteGroup, description: T.groupMenu.deleteGroupDesc, danger: true, onSelect: onDelete },
   ];
   return (
@@ -6719,9 +6724,21 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
               {data.flavors.length > 0 ? T.flavors.buttonWithCount(data.flavors.length) : T.flavors.button}
             </button>
           )}
-          <button type="button" onClick={() => setShowExport(true)} className="rounded-full px-3 py-1.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--dim)" }}>
-            {T.group.export}
-          </button>
+          {data && data.group.status === "active" && (
+            <button
+              type="button"
+              onClick={() => setShowGroupAutoTopic(true)}
+              aria-pressed={data.auto_topic_enabled}
+              className="rounded-full px-3 py-1.5 text-xs font-bold"
+              style={
+                data.auto_topic_enabled
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
+            >
+              {T.groupMenu.autoTopic}
+            </button>
+          )}
           {data && data.group.status === "active" && (
             <button
               type="button"
@@ -7047,9 +7064,9 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
             setShowGroupMenu(false);
             setShowGuestMob(true);
           }}
-          onAutoTopic={() => {
+          onExport={() => {
             setShowGroupMenu(false);
-            setShowGroupAutoTopic(true);
+            setShowExport(true);
           }}
           onDelete={() => {
             setShowGroupMenu(false);
