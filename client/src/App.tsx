@@ -154,6 +154,28 @@ function useImportStatus() {
   return { importKick, importStatus, now };
 }
 
+/**
+ * カテゴリのアバター管理への反映の状態まわり（取り込みシートで使用）:
+ * キックと状態のポーリング。useImportStatus と同じ形で、反映中は
+ * 経過表示用の現在時刻も返す。
+ */
+function useCategoryPushStatus() {
+  const queryClient = useQueryClient();
+  const pushKick = useMutation({
+    mutationFn: async () => await api.requestCategoryPush({}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["category-push-status"] });
+    },
+  });
+  const pushStatus = useQuery({
+    queryKey: ["category-push-status"],
+    queryFn: () => api.getCategoryPushStatus({}),
+    refetchInterval: (q) => (q.state.data?.state === "running" ? 5000 : 15000),
+  });
+  const now = useNow(pushStatus.data?.state === "running");
+  return { pushKick, pushStatus, now };
+}
+
 // チャット画面のレイアウト固定（v1.16 で整理）: 対策は次の2つだけに絞る。
 // (1) チャット画面表示中は body のスクロールを止める（このフック）。
 //     あわせて theme.css の overscroll-behavior: none で引っ張り更新を消す。
@@ -273,6 +295,29 @@ function UnrepliedBadge({ count, status }: { count: number; status: string }) {
       {T.status.unreplied(count)}
     </span>
   );
+}
+
+/**
+ * 「自動：N」バッジ（一覧の個人行／カード・グループ行で共用）。
+ * 自動投稿が実際に発火し得る状態（サーバ側の auto_topic_active: 自動が
+ * オンで、最後の発言がキャラ側で、最後のリクエストが失敗しておらず、
+ * 残り回数が残っている）の時だけ表示する。発言がまだ無い会話など、
+ * 設定がオンでも発火しない状況では表示しない。残り回数（上限3回から
+ * 連続自動投稿回数を引いた数）が0になったら表示しない（行の枠色も
+ * 通常に戻る。枠色側の判定は autoFrameActive を使う）。
+ */
+function AutoRemainingBadge({ active, remaining }: { active: boolean; remaining: number }) {
+  if (!active || remaining <= 0) return null;
+  return (
+    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }}>
+      {T.home.autoOnBadge(remaining)}
+    </span>
+  );
+}
+
+/** 一覧の行に「自動」の枠色を付けるかどうか（バッジの表示条件と同一）。 */
+function autoFrameActive(active: boolean, remaining: number): boolean {
+  return active && remaining > 0;
 }
 
 function RequestBanner({ request, isGroup }: { request: RequestInfo; isGroup?: boolean }) {
@@ -440,7 +485,7 @@ function GuestMobToggles({
 const UNRELATED_LEVELS = ["none", "sometimes", "often", "always"] as const;
 type UnrelatedFrequency = (typeof UNRELATED_LEVELS)[number];
 
-/** 頻度スライダーとリクエスト欄（「自動の設定」とスケジュールの
+/** 頻度スライダーとリクエスト欄（「自動設定」とスケジュールの
  *  「自動化の設定」で共用）。値は親が保持し、ここは表示と入力だけを担う。 */
 function AutoTopicFrequencyAndRequest({
   unrelatedIdx,
@@ -2880,6 +2925,8 @@ function ReviewHistorySheet({ characterId, characterName, onClose }: { character
 // ------------------------------------------------------------------ home
 
 type CharSort = "added" | "gojuon" | "recent";
+// 並び順の向き: "asc" = 選んだ並び替えの通常順、"desc" = その逆順。
+type CharSortDir = "asc" | "desc";
 
 // 並び替え・簡易表示の選択の保持は「サーバ保存値（meta）＋セッション内
 // （モジュールスコープ）ストア」に一本化した（冗長性レビュー B-7: 以前は
@@ -2891,6 +2938,7 @@ type CharSort = "added" | "gojuon" | "recent";
 // 表示するために残す（設計書 v1.8 / 4.8章）。永続化の正はサーバ値で、
 // 一覧データ取得後に（この画面で変更していなければ）反映される。
 let sessionSort: CharSort | null = null;
+let sessionSortDir: CharSortDir | null = null;
 let sessionCompact: boolean | null = null;
 
 // グループ一覧のページ位置（10件/ページ、設計書 v2.0 / A）。画面遷移で失われないようセッション内に保持する。
@@ -2900,9 +2948,10 @@ let sessionGroupPage = 0;
 // 画面遷移で失われないようセッション内に保持する。
 let sessionHomeTab: "personal" | "group" = "personal";
 
-/** 選択中の並び替えでキャラ配列を並べ替える（一覧とグループ作成で共用）。 */
-function sortCharactersBy(list: CharacterItem[], sort: CharSort): CharacterItem[] {
-  return [...list].sort((a, b) => {
+/** 選択中の並び替えでキャラ配列を並べ替える（一覧とグループ作成で共用）。
+ * dir が "desc" の時は、選んだ並び替えの結果をそのまま逆順にする。 */
+function sortCharactersBy(list: CharacterItem[], sort: CharSort, dir: CharSortDir = "asc"): CharacterItem[] {
+  const sorted = [...list].sort((a, b) => {
     if (sort === "gojuon") {
       const byName = a.display_name.localeCompare(b.display_name, "ja");
       return byName !== 0 ? byName : a.id - b.id;
@@ -2919,6 +2968,7 @@ function sortCharactersBy(list: CharacterItem[], sort: CharSort): CharacterItem[
     }
     return a.id - b.id; // 追加順（サーバも id 昇順で返す）
   });
+  return dir === "desc" ? sorted.reverse() : sorted;
 }
 
 /** グループ一覧の各行から開く小さなメニュー（ローカル改善: 上流リポジトリには無い）。
@@ -3125,7 +3175,7 @@ function CharacterCheckList({
  * 一覧の並びは個人チャット一覧で現在設定されている並び方（sort）に一致させ、
  * 他のキャラ選択画面と同じカテゴリ絞り込みも持つ。絞り込みで隠れたキャラの
  * 選択状態は保持する（selected は表示対象とは独立に保持される）。 */
-function CharacterExportSheet({ characters, categories, sort, onClose }: { characters: CharacterItem[]; categories: CategoryItem[]; sort: CharSort; onClose: () => void }) {
+function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }: { characters: CharacterItem[]; categories: CategoryItem[]; sort: CharSort; sortDir: CharSortDir; onClose: () => void }) {
   const [selected, setSelected] = useState<number[]>([]);
   const [includeImages, setIncludeImages] = useState(false);
   const [error, setError] = useState("");
@@ -3138,6 +3188,7 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
   const visibleCharacters = sortCharactersBy(
     characters.filter((c) => charMatchesFilter(c, categories, catFilter)),
     sort,
+    sortDir,
   );
   const toggle = (id: number) =>
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -3345,6 +3396,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
   // カテゴリ絞り込み・並び替えと併用する（displayedCharacters の算出で重ねる）。
   const [searchQuery, setSearchQuery] = useState("");
   const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "added");
+  const [sortDir, setSortDir] = useState<CharSortDir>(() => sessionSortDir ?? "asc");
   const [compact, setCompact] = useState<boolean>(() => sessionCompact ?? false);
   // 一覧上部のタブ: 個人（キャラとの1対1）/ グループ。選んだ方のチャットだけ表示する。
   const [homeTab, setHomeTab] = useState<"personal" | "group">(sessionHomeTab);
@@ -3381,19 +3433,23 @@ function HomeView({ go }: { go: (v: View) => void }) {
   // 変更時はセッション内ストアと一覧キャッシュにも即時反映し、チャット画面へ
   // 遷移して戻った時も手動更新なしで選択中の並び順で表示されるようにする
   // （設計書 v1.8 / 4.8章）。
-  const prefsTouchedRef = useRef(sessionSort !== null || sessionCompact !== null);
+  const prefsTouchedRef = useRef(sessionSort !== null || sessionSortDir !== null || sessionCompact !== null);
   const savePrefs = useMutation({
-    mutationFn: async (p: { char_sort: CharSort; char_compact: boolean }) => await api.saveListPrefs(p),
+    mutationFn: async (p: { char_sort: CharSort; char_sort_dir: CharSortDir; char_compact: boolean }) =>
+      await api.saveListPrefs(p),
   });
   const serverSort = home.data?.char_sort;
+  const serverSortDir = home.data?.char_sort_dir;
   const serverCompact = home.data?.char_compact;
   useEffect(() => {
-    if (prefsTouchedRef.current || serverSort === undefined || serverCompact === undefined) return;
+    if (prefsTouchedRef.current || serverSort === undefined || serverSortDir === undefined || serverCompact === undefined) return;
     sessionSort = serverSort;
+    sessionSortDir = serverSortDir;
     sessionCompact = serverCompact;
     setSort(serverSort);
+    setSortDir(serverSortDir);
     setCompact(serverCompact);
-  }, [serverSort, serverCompact]);
+  }, [serverSort, serverSortDir, serverCompact]);
 
   const changeSort = (v: CharSort) => {
     prefsTouchedRef.current = true;
@@ -3401,14 +3457,21 @@ function HomeView({ go }: { go: (v: View) => void }) {
     setSort(v);
     // 一覧キャッシュにも即時反映する（戻ってきた時に古い値で上書きされないように）。
     queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort: v } : old));
-    savePrefs.mutate({ char_sort: v, char_compact: compact });
+    savePrefs.mutate({ char_sort: v, char_sort_dir: sortDir, char_compact: compact });
+  };
+  const changeSortDir = (v: CharSortDir) => {
+    prefsTouchedRef.current = true;
+    sessionSortDir = v;
+    setSortDir(v);
+    queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort_dir: v } : old));
+    savePrefs.mutate({ char_sort: sort, char_sort_dir: v, char_compact: compact });
   };
   const changeCompact = (v: boolean) => {
     prefsTouchedRef.current = true;
     sessionCompact = v;
     setCompact(v);
     queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_compact: v } : old));
-    savePrefs.mutate({ char_sort: sort, char_compact: v });
+    savePrefs.mutate({ char_sort: sort, char_sort_dir: sortDir, char_compact: v });
   };
 
   // 会話を開く時は、一覧キャッシュの未読をその場で0にしてから遷移する。
@@ -3519,6 +3582,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
         (searchNeedle === "" || normalizeKanaForSearch(c.display_name).includes(searchNeedle)),
     ),
     sort,
+    sortDir,
   );
 
   // 「今すぐランダム作成」の実行（ローカル改善#7改訂）。キャラが3人未満なら
@@ -3535,7 +3599,19 @@ function HomeView({ go }: { go: (v: View) => void }) {
 
   // キャラ1件の描画（簡易表示の行／カード表示）。
   const renderCharRow = (c: CharacterItem, showChip: boolean = true) => (
-    <div key={c.id} className="relative flex items-center gap-3 rounded-2xl px-3 py-2" style={{ background: "var(--surface)" }}>
+    <div
+      key={c.id}
+      className="relative flex items-center gap-3 rounded-2xl px-3 py-2"
+      style={{
+        background: "var(--surface)",
+        // グループ一覧と同じく、自動が有効で残り回数が残っている間だけ
+        // 明るい青の枠を付ける。残り0では通常表示に戻る（透明な枠で幅を
+        // そろえ、枠の有無でレイアウトがずれないようにする）。
+        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
+          ? "2px solid var(--auto-frame)"
+          : "2px solid transparent",
+      }}
+    >
       <button
         type="button"
         onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
@@ -3546,7 +3622,15 @@ function HomeView({ go }: { go: (v: View) => void }) {
           <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={40} />
           <UnreadBadge count={c.unread_count} size="sm" />
         </span>
-        <span className="font-display min-w-0 flex-1 truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+            <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
+          </span>
+          {c.last_message_preview !== "" && (
+            <span className="truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
+          )}
+        </span>
         {showChip && <CategoryChips ids={c.category_ids} nameById={categoryNameById} align="end" />}
         <StatusBadge status={c.request_status} reviewing={c.reviewing} />
         <UnrepliedBadge count={c.unreplied_count} status={c.request_status} />
@@ -3564,7 +3648,17 @@ function HomeView({ go }: { go: (v: View) => void }) {
   );
 
   const renderCharCard = (c: CharacterItem, showChip: boolean = true) => (
-    <div key={c.id} className="relative rounded-3xl p-4" style={{ background: "var(--surface)" }}>
+    <div
+      key={c.id}
+      className="relative rounded-3xl p-4"
+      style={{
+        background: "var(--surface)",
+        // 簡易表示の行と同じく、自動の残り回数が残っている間だけ枠を付ける。
+        border: autoFrameActive(c.auto_topic_active, c.auto_topic_remaining)
+          ? "2px solid var(--auto-frame)"
+          : "2px solid transparent",
+      }}
+    >
       <button
         type="button"
         onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
@@ -3575,7 +3669,13 @@ function HomeView({ go }: { go: (v: View) => void }) {
           <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={72} />
           <UnreadBadge count={c.unread_count} size="lg" />
         </span>
-        <span className="font-display w-full truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+        <span className="flex w-full min-w-0 items-center justify-center gap-2">
+          <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+          <AutoRemainingBadge active={c.auto_topic_active} remaining={c.auto_topic_remaining} />
+        </span>
+        {c.last_message_preview !== "" && (
+          <span className="w-full truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
+        )}
         {showChip && <CategoryChips ids={c.category_ids} nameById={categoryNameById} align="center" />}
         <span className="flex items-center gap-1">
           <StatusBadge status={c.request_status} reviewing={c.reviewing} />
@@ -3691,6 +3791,17 @@ function HomeView({ go }: { go: (v: View) => void }) {
               <option value="added">{T.home.sortAdded}</option>
               <option value="gojuon">{T.home.sortGojuon}</option>
               <option value="recent">{T.home.sortRecent}</option>
+            </select>
+            <label className="sr-only" htmlFor="char-sort-dir">{T.home.sortDirLabel}</label>
+            <select
+              id="char-sort-dir"
+              value={sortDir}
+              onChange={(e) => changeSortDir(e.target.value as CharSortDir)}
+              className="rounded-full px-3 py-1.5 text-sm font-bold"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              <option value="asc">{T.home.sortAsc}</option>
+              <option value="desc">{T.home.sortDesc}</option>
             </select>
             <button
               type="button"
@@ -3828,13 +3939,16 @@ function HomeView({ go }: { go: (v: View) => void }) {
                 className="relative flex w-full items-center gap-2 rounded-3xl p-4"
                 style={{
                   background: "var(--surface)",
-                  // 「自動の設定」が有効なグループ、またはそのグループを対象に
-                  // するスケジュールが1個以上あるグループは、枠色を少し変えて
-                  // 一覧から分かるようにする。自動は明るい青、スケジュールは
-                  // それより暗い青で、両方ある時は自動の色を優先する。どちらも
-                  // 無いグループは従来通り枠なし（透明な枠で幅だけそろえ、
+                  // 「自動設定」が有効で自動投稿の残り回数が残っている
+                  // グループ、またはそのグループを対象にするスケジュールが
+                  // 1個以上あるグループは、枠色を少し変えて一覧から分かる
+                  // ようにする。自動は明るい青、スケジュールはそれより暗い
+                  // 青で、両方ある時は自動の色を優先する。自動が有効でも
+                  // 残り回数が0になったら自動の枠色は付けず、通常表示に
+                  // 戻る（スケジュールの枠色はそのまま効く）。どちらも無い
+                  // グループは従来通り枠なし（透明な枠で幅だけそろえ、
                   // 有効な行とレイアウトがずれないようにする）。
-                  border: g.auto_topic_enabled
+                  border: autoFrameActive(g.auto_topic_active, g.auto_topic_remaining)
                     ? "2px solid var(--auto-frame)"
                     : g.scheduled
                       ? "2px solid var(--schedule-frame)"
@@ -3855,14 +3969,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
                   <span className="min-w-0 flex-1">
                     <span className="flex min-w-0 items-center gap-2">
                       <span className="font-display block truncate font-bold" style={{ color: "var(--text)" }}>{g.name}</span>
-                      {g.auto_topic_enabled ? (
-                        <span
-                          className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold"
-                          style={{ background: "var(--info-soft)", color: "var(--info)" }}
-                        >
-                          {T.home.autoOnBadge}
-                        </span>
-                      ) : null}
+                      <AutoRemainingBadge active={g.auto_topic_active} remaining={g.auto_topic_remaining} />
                       {g.scheduled ? (
                         <span
                           className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold"
@@ -3872,9 +3979,16 @@ function HomeView({ go }: { go: (v: View) => void }) {
                         </span>
                       ) : null}
                     </span>
-                    <span className="block truncate text-xs" style={{ color: "var(--dim)" }}>
-                      {g.status === "dissolved" ? T.home.groupDissolved : g.member_names.join("・")}
-                    </span>
+                    {g.status === "dissolved" && (
+                      <span className="block truncate text-xs" style={{ color: "var(--dim)" }}>
+                        {T.home.groupDissolved}
+                      </span>
+                    )}
+                    {g.last_message_preview !== "" && (
+                      <span className="block truncate text-sm" style={{ color: "var(--dim)" }}>
+                        {g.last_message_speaker !== "" ? `${g.last_message_speaker}：${g.last_message_preview}` : g.last_message_preview}
+                      </span>
+                    )}
                   </span>
                   {g.unread_count > 0 && (
                     <span
@@ -4050,7 +4164,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
         />
       )}
       {showCharExport && (
-        <CharacterExportSheet characters={characters} categories={categories} sort={sort} onClose={() => setShowCharExport(false)} />
+        <CharacterExportSheet characters={characters} categories={categories} sort={sort} sortDir={sortDir} onClose={() => setShowCharExport(false)} />
       )}
       {showCreateGroup && (
         <CreateGroupSheet characters={characters} categories={categories} onClose={() => setShowCreateGroup(false)} go={openView} />
@@ -5049,6 +5163,7 @@ function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onCreateNe
     }
   };
   const { importKick, importStatus, now: sheetNow } = useImportStatus();
+  const { pushKick, pushStatus, now: pushNow } = useCategoryPushStatus();
   return (
     <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={T.importSheet.title}>
       <div className="max-h-full w-full max-w-md overflow-y-auto rounded-3xl p-5" style={{ background: "var(--surface)" }}>
@@ -5144,6 +5259,36 @@ function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onCreateNe
           )}
           {importKick.isSuccess && importStatus.data?.state !== "running" && importStatus.data?.state !== "done" && importStatus.data?.state !== "failed" && (
             <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.home.importStartedShort}</p>
+          )}
+        </div>
+        <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
+          <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.categoryPush.desc}</p>
+          <button
+            type="button"
+            onClick={() => pushKick.mutate()}
+            disabled={pushKick.isPending || pushStatus.data?.state === "running"}
+            className="mt-2 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {pushStatus.data?.state === "running" ? T.categoryPush.running : T.categoryPush.button}
+          </button>
+          {pushStatus.data?.state === "running" && (
+            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">
+              {T.categoryPush.runningBanner(
+                pushStatus.data.started_at
+                  ? formatElapsed(elapsedSecondsSince(pushStatus.data.started_at, pushNow))
+                  : "",
+              )} {T.categoryPush.runningNote}
+            </p>
+          )}
+          {pushStatus.data?.state === "done" && (
+            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">{T.categoryPush.doneBanner(pushStatus.data.note)}</p>
+          )}
+          {pushStatus.data?.state === "failed" && (
+            <p className="mt-2 text-xs" style={{ color: "var(--danger)" }} role="alert">{T.categoryPush.failedBanner(pushStatus.data.note)}</p>
+          )}
+          {pushKick.isSuccess && pushStatus.data?.state !== "running" && pushStatus.data?.state !== "done" && pushStatus.data?.state !== "failed" && (
+            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.categoryPush.started}</p>
           )}
         </div>
       </div>
@@ -5501,11 +5646,16 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowExport(true)}
+              onClick={() => setShowChatAutoTopic(true)}
+              aria-pressed={data.auto_topic_enabled}
               className="shrink-0 rounded-full px-3 py-1.5 text-xs font-bold whitespace-nowrap"
-              style={{ background: "var(--surface)", color: "var(--dim)" }}
+              style={
+                data.auto_topic_enabled
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
             >
-              {T.chat.export}
+              {T.chatMenu.autoTopic}
             </button>
             <button
               type="button"
@@ -5768,9 +5918,9 @@ function ChatView({ characterId, unreadFromSeq, back }: { characterId: number; u
           titleTruncate
           items={[
             {
-              label: T.chatMenu.autoTopic,
-              description: T.chatMenu.autoTopicDesc,
-              onSelect: () => { setShowChatMenu(false); setShowChatAutoTopic(true); },
+              label: T.chat.export,
+              description: T.chatMenu.exportDesc,
+              onSelect: () => { setShowChatMenu(false); setShowExport(true); },
             },
             {
               label: T.chatMenu.clearHistory,
@@ -5934,14 +6084,14 @@ function RoleplaySheet({
   );
 }
 
-/** グループ設定メニュー（グループ画面の「設定」ボタンから開く）。項目は「名前を変える」「参加者を変える」「生成内容の設定」「自動の設定」「グループを削除」の5つ。フレーバーは設定一覧には置かず、グループ画面上部のボタンから開くシートで選ぶ。履歴の使用設定も設定一覧には無く、グループ画面上部のタブで切り替える。 */
+/** グループ設定メニュー（グループ画面の「設定」ボタンから開く）。項目は「名前を変える」「参加者を変える」「生成内容の設定」「全文出力」「グループを削除」の5つ。「自動設定」は設定一覧には置かず、グループ画面上部のボタンから直接開く。フレーバーは設定一覧には置かず、グループ画面上部のボタンから開くシートで選ぶ。履歴の使用設定も設定一覧には無く、グループ画面上部のタブで切り替える。 */
 function GroupMenuSheet({
   groupName,
   onClose,
   onRename,
   onEditMembers,
   onGuestMob,
-  onAutoTopic,
+  onExport,
   onDelete,
 }: {
   groupName: string;
@@ -5949,14 +6099,14 @@ function GroupMenuSheet({
   onRename: () => void;
   onEditMembers: () => void;
   onGuestMob: () => void;
-  onAutoTopic: () => void;
+  onExport: () => void;
   onDelete: () => void;
 }) {
   const items: { label: string; description: string; danger?: boolean; onSelect: () => void }[] = [
     { label: T.groupMenu.rename, description: T.groupMenu.renameDesc, onSelect: onRename },
     { label: T.groupMenu.editMembers, description: T.groupMenu.editMembersDesc, onSelect: onEditMembers },
     { label: T.groupMenu.guestMob, description: T.groupMenu.guestMobDesc, onSelect: onGuestMob },
-    { label: T.groupMenu.autoTopic, description: T.groupMenu.autoTopicDesc, onSelect: onAutoTopic },
+    { label: T.group.export, description: T.groupMenu.exportDesc, onSelect: onExport },
     { label: T.groupMenu.deleteGroup, description: T.groupMenu.deleteGroupDesc, danger: true, onSelect: onDelete },
   ];
   return (
@@ -6630,9 +6780,21 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
               {data.flavors.length > 0 ? T.flavors.buttonWithCount(data.flavors.length) : T.flavors.button}
             </button>
           )}
-          <button type="button" onClick={() => setShowExport(true)} className="rounded-full px-3 py-1.5 text-xs font-bold" style={{ background: "var(--surface)", color: "var(--dim)" }}>
-            {T.group.export}
-          </button>
+          {data && data.group.status === "active" && (
+            <button
+              type="button"
+              onClick={() => setShowGroupAutoTopic(true)}
+              aria-pressed={data.auto_topic_enabled}
+              className="rounded-full px-3 py-1.5 text-xs font-bold"
+              style={
+                data.auto_topic_enabled
+                  ? { background: "var(--accent)", color: "#fff" }
+                  : { background: "var(--surface)", color: "var(--dim)" }
+              }
+            >
+              {T.groupMenu.autoTopic}
+            </button>
+          )}
           {data && data.group.status === "active" && (
             <button
               type="button"
@@ -6958,9 +7120,9 @@ function GroupView({ groupId, unreadFromSeq, back }: { groupId: number; unreadFr
             setShowGroupMenu(false);
             setShowGuestMob(true);
           }}
-          onAutoTopic={() => {
+          onExport={() => {
             setShowGroupMenu(false);
-            setShowGroupAutoTopic(true);
+            setShowExport(true);
           }}
           onDelete={() => {
             setShowGroupMenu(false);

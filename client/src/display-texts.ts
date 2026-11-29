@@ -33,7 +33,7 @@ const REVIEW_DIFF_HEADING = (n: number) => `設定の差分（${n}件）`;
 // グループ名の表示（スケジュール一覧と「自動」シートで共通）。
 const GROUP_TARGET_NAME = (name: string) => `グループ「${name}」`;
 // 「自動」の設定まわりの見出し（メニュー・シート・グループメニューで共通）。
-const AUTO_TOPIC_SETTINGS = "自動の設定";
+const AUTO_TOPIC_SETTINGS = "自動設定";
 
 export const TEXTS = {
   // ------------------------------------------------------------ 共通
@@ -324,6 +324,19 @@ export const TEXTS = {
     dismissAria: "取り込み結果の表示を閉じる",
   },
 
+  // ------------------------------------------------------------ カテゴリのアバター管理への反映
+  categoryPush: {
+    button: "カテゴリをアバター管理へ反映",
+    desc: "このアプリで登録したカテゴリ割り当てを、アバター管理の同名プロファイルへ適用します（カテゴリ以外は変更しません）。",
+    running: "反映中…",
+    runningBanner: (elapsed: string) =>
+      elapsed ? `カテゴリをアバター管理へ反映中です…（${elapsed}経過）` : "カテゴリをアバター管理へ反映中です…",
+    runningNote: "反映中です。完了するまでしばらくお待ちください。このシートを閉じても反映は続きます。",
+    doneBanner: (note: string) => (note ? `カテゴリの反映が完了しました。${note}` : "カテゴリの反映が完了しました。"),
+    failedBanner: (note: string) => (note ? `カテゴリの反映に失敗しました。${note}` : "カテゴリの反映に失敗しました。"),
+    started: "反映を開始しました。完了まで少し時間がかかります。",
+  },
+
   // ------------------------------------------------------------ レビュー
   review: {
     statusLabels: {
@@ -458,6 +471,9 @@ export const TEXTS = {
     sortAdded: "追加順",
     sortGojuon: "五十音順",
     sortRecent: "最近使用した順",
+    sortDirLabel: "並び順の向き",
+    sortAsc: "昇順",
+    sortDesc: "降順",
     compactToggle: (on: boolean) => (on ? "簡易表示 ON" : "簡易表示"),
     openChatAria: (name: string, unread: number) =>
       `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
@@ -492,9 +508,11 @@ export const TEXTS = {
     groupDeleteDesc: GROUP_DELETE_DESC,
     groupDeleteFailed: "グループの削除に失敗しました",
     groupDissolved: "解散済み（ログの閲覧のみ）",
-    // グループ一覧で「自動の設定」が有効なグループの行に付ける表示。
-    // 無効なグループには何も表示しない。
-    autoOnBadge: "自動",
+    // 一覧（個人・グループ共通）で「自動設定」が有効で、自動投稿の
+    // 残り回数が1回以上ある行に付ける表示。「自動：N」の N は残り回数。
+    // 残りが0になった行にはバッジも枠色も付けず、通常表示に戻す
+    // （表示側で出し分けるため、ここでは残り回数を受け取る関数にする）。
+    autoOnBadge: (remaining: number) => `自動：${remaining}`,
     // グループ一覧で、そのグループを対象にするスケジュールが1個以上ある
     // グループの行に付ける表示。自動のバッジと併記できる。
     scheduleOnBadge: "スケジュール",
@@ -808,6 +826,7 @@ export const TEXTS = {
     autoTopic: AUTO_TOPIC_SETTINGS,
     autoTopicDesc:
       "トークの前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します（このキャラとの会話だけの設定です）",
+    exportDesc: "このチャットとの全履歴をプレーンテキストで表示し、全文コピーできます",
     clearHistory: "チャット履歴を削除",
     clearHistoryDesc: "このキャラクターとの会話ログを全て消します（元には戻せません）",
   },
@@ -846,6 +865,7 @@ export const TEXTS = {
     autoTopic: AUTO_TOPIC_SETTINGS,
     autoTopicDesc:
       "トーク前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します。",
+    exportDesc: "このグループの全履歴をプレーンテキストで表示し、全文コピーできます",
     deleteGroup: "グループを削除",
     deleteGroupDesc: GROUP_DELETE_DESC,
   },

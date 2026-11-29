@@ -1810,7 +1810,7 @@ const IMPORT_MESSAGE = [
 "2. 記録状態の取得: artifact.invoke_action で slug=kiyaratiyatuto の getImportStates({}) を1回だけ呼び、取り込み済みキャラの記録状態（各要素は source_profile_id・name・source_updated_at。source_updated_at が null のものは未記録＝変更ありとして扱う）を得る。",
 "3. 差分判定（仲介側）: 手順1の一覧の各プロファイルについて、次に当てはまるものを「変更あり」とする。(a) source_profile_id がその id と一致する記録が無い。(b) 記録はあるが、記録済み source_updated_at が null、または一覧の updated_at と異なる（文字列として一致しない）。(c) id の記録は無いが、name が既存キャラの name と完全一致する（取り込み元でIDが作り直された付け替えケース）。それ以外（id の記録があり updated_at が一致するもの）は「変更なし」とする。",
 "4. 変更が1件も無い場合: 全文は一切取得せず（exportAllProfiles を呼ばず）、手順6の結果報告へ進む。この場合の件数は 追加0件・更新0件・失敗0件・スキップ=手順1の全件数 とする。",
-"5. 変更がある場合だけ全文を取得して取り込む: (a) artifact.invoke_action で slug=abatazong-he-guan-li の exportAllProfiles({ids: 手順3で変更ありと判定した id の配列}) を1回だけ呼び、変更分の全文を得る。ids を省略して全件取得してはならない。(b) 応答の profiles 配列をそのまま、slug=kiyaratiyatuto の importCharactersBulk({entries: 手順5aの profiles 配列, batch_id: 末尾に示された batch_id の値}) へ1回だけ渡す。entries の各要素は exportAllProfiles のエントリを加工せずそのまま使うこと（id・name・updated_at・profile を欠かさない）。サーバ側でも差分判定を行い、変更なしのものはスキップし、新規・変更されたものだけを取り込む。画像もサーバ側が profile 内の画像参照（images の file/url 等）から直接取得し、完全性チェックを通ったものだけを保存する（壊れた画像は保存せず、既存の正常な画像は消さない）。会話履歴・カテゴリ・参加グループは保持される。",
+"5. 変更がある場合だけ全文を取得して取り込む: (a) artifact.invoke_action で slug=abatazong-he-guan-li の exportAllProfiles({ids: 手順3で変更ありと判定した id の配列}) を1回だけ呼び、変更分の全文を得る。ids を省略して全件取得してはならない。(b) 応答の profiles 配列をそのまま、slug=kiyaratiyatuto の importCharactersBulk({entries: 手順5aの profiles 配列, batch_id: 末尾に示された batch_id の値}) へ1回だけ渡す。entries の各要素は exportAllProfiles のエントリを加工せずそのまま使うこと（id・name・updated_at・profile を欠かさない）。サーバ側でも差分判定を行い、変更なしのものはスキップし、新規・変更されたものだけを取り込む。画像もサーバ側が profile 内の画像参照（images の file/url 等）から直接取得し、完全性チェックを通ったものだけを保存する（壊れた画像は保存せず、既存の正常な画像は消さない）。会話履歴・参加グループは保持され、カテゴリは profile 内の categories（名前パスの配列）に従って割り当て直される（categories が無いプロファイルではカテゴリは変更されない）。",
 "6. 結果報告（必須）: slug=kiyaratiyatuto の reportImportResult({ok, note}) を必ず呼んでから終了する。件数は次の合計で数える: 追加・更新・失敗は importCharactersBulk の応答（added・updated・failed）の件数、スキップは importCharactersBulk の skipped に手順3で変更なしと判定した件数を加えたもの（手順4の場合は 追加0・更新0・失敗0・スキップ=全件数）。note には追加・更新・スキップの件数を必ず含めること（例: 「追加 2件・更新 3件・スキップ 17件」）。failed が1件以上ある場合は、その名前と理由（results の reason）も note に含める。failed が0件なら ok=true、1件以上あれば ok=false とする。あわせて、手順1の全件数と、追加・更新・スキップ・失敗の内訳を短く報告する。",
 ].join("\n");
 
@@ -1906,6 +1906,83 @@ async function kickImport(ctx: Ctx, db: Db): Promise<boolean> {
   }
 }
 
+// ------------------------------------------------------- カテゴリのアバター管理への反映（ローカル改善）
+// キャラチャット側で登録されているカテゴリ割り当てを、アバター総合管理の
+// 同名プロファイルへ適用する一方向の反映。状態は取り込みと別に meta へ
+// 保持する（catpush_state / catpush_started_at / catpush_finished_at /
+// catpush_note）。実施は仲介タスクが担い、名前パスの解決（同名・同親の
+// 再利用、無い階層の作成）と割り当て置き換えはアバター管理側の既存
+// アクション（listCategories / createCategory / setProfileCategories）で
+// 行う。キャラの設定本文や画像には一切触れない（カテゴリだけを運ぶ）。
+
+const CATEGORY_PUSH_MESSAGE = [
+"「キャラチャット」アプリ（スペース slug: kiyaratiyatuto）で登録されているカテゴリ割り当てを、「アバター総合管理」アプリ（スペース slug: abatazong-he-guan-li）の同名プロファイルへ適用してください。キャラチャット側の割り当てが正であり、アバター管理側の割り当てはそれに合わせて置き換えます。プロファイルの設定本文・画像など、カテゴリ以外には一切触れないでください。手順は次の通りです。",
+"",
+"手順:",
+"1. 割り当て一覧の取得: artifact.invoke_action で slug=kiyaratiyatuto の listCharacterCategoryAssignments({}) を1回だけ呼び、カテゴリが1つ以上割り当てられているキャラの一覧（各要素は name と categories。categories は名前パスの配列の配列で、例: [[\"ゲーム\",\"任天堂\",\"シリーズ名\"],[\"アニメ\",\"作品名\"]]）を得る。対象が0件なら、適用するものが無い旨を短く報告し、手順5の結果報告（適用0件・スキップ0件・新規作成カテゴリ0件）だけを行って終了する。",
+"2. アバター管理側の現状取得: artifact.invoke_action で slug=abatazong-he-guan-li の listProfileStubs({})（各要素は id・name・updated_at）と listCategories({})（各要素は id・name・parent_id の隣接リスト）を、それぞれ1回だけ呼ぶ。カテゴリツリーは parent_id を辿って組み立てること。",
+"3. キャラごとに適用する（手順1の全キャラについて繰り返す）:",
+"   a. name が完全一致するプロファイルを手順2の一覧から探す。見つからないキャラはスキップする（プロファイルを新規作成してはならない）。同名のプロファイルが複数ある場合は、その全てに同じ割り当てを適用する。",
+"   b. キャラの各カテゴリパスを、アバター管理側のツリーでルートから辿って解決する。各階層で「同じ親の下に同名のカテゴリ」があればその id を使い、無い階層は createCategory({name: その階層の名前, parent_id: 親の id（ルートなら null）}) で作成する。作成したカテゴリは、この後のキャラの解決でも使い回すこと（同じパスを二重に作らない）。",
+"   c. 解決した一番深いカテゴリの id の配列（重複は除く）で setProfileCategories({profile_id: プロファイルの id, category_ids: その配列}) を呼び、そのプロファイルの割り当てを置き換える。",
+"4. 失敗したキャラ（同名プロファイルが無い場合を除く）があっても、残りのキャラの適用は続けること。スキップ（同名なし）は失敗に数えない。",
+"5. 結果報告（必須）: slug=kiyaratiyatuto の reportCategoryPushResult({ok, note}) を必ず呼んでから終了する。note には適用したプロファイル数・スキップしたキャラ数・新規作成したカテゴリ数を必ず含めること（例: 「適用 12件・スキップ 2件・新規作成カテゴリ 3件」）。失敗したキャラが1件以上ある場合は、その名前と理由も note に含め、ok=false とする。失敗が無ければ ok=true とする。あわせて、適用・スキップ・失敗の内訳を短く報告する。",
+].join("\n");
+
+type CategoryPushStatusData = ImportStatusData;
+
+async function writeCategoryPushStatus(
+  db: Db,
+  state: "running" | "done" | "failed",
+  note: string,
+  opts?: { startedAt?: number; clearFinished?: boolean },
+) {
+  await setMeta(db, "catpush_state", state);
+  if (opts?.startedAt !== undefined) await setMeta(db, "catpush_started_at", String(opts.startedAt));
+  await setMeta(db, "catpush_finished_at", opts?.clearFinished ? "" : String(Date.now()));
+  await setMeta(db, "catpush_note", note);
+}
+
+async function readCategoryPushStatus(db: Db): Promise<CategoryPushStatusData> {
+  const m = await getMetaMany(db, ["catpush_state", "catpush_started_at", "catpush_finished_at", "catpush_note"]);
+  const rawState = m.get("catpush_state") ?? "";
+  const startedRaw = Number(m.get("catpush_started_at") || "0");
+  const finishedRaw = Number(m.get("catpush_finished_at") || "0");
+  const note = m.get("catpush_note") ?? "";
+  const state: CategoryPushStatusData["state"] =
+    rawState === "running" || rawState === "done" || rawState === "failed" ? rawState : "idle";
+  if (state === "running" && startedRaw > 0 && Date.now() - startedRaw > IMPORT_TIMEOUT_MS) {
+    const timeoutNote = "カテゴリ反映が20分以上終わらなかったため、時間切れとして終了しました。もう一度お試しください。";
+    await writeCategoryPushStatus(db, "failed", timeoutNote);
+    return {
+      state: "failed",
+      started_at: new Date(startedRaw).toISOString(),
+      finished_at: new Date().toISOString(),
+      note: timeoutNote,
+    };
+  }
+  return {
+    state,
+    started_at: startedRaw > 0 ? new Date(startedRaw).toISOString() : null,
+    finished_at: finishedRaw > 0 ? new Date(finishedRaw).toISOString() : null,
+    note: state === "idle" ? "" : note,
+  };
+}
+
+async function kickCategoryPush(ctx: Ctx, db: Db): Promise<boolean> {
+  const current = await readCategoryPushStatus(db);
+  if (current.state === "running") return false;
+  const now = Date.now();
+  await writeCategoryPushStatus(db, "running", "", { startedAt: now, clearFinished: true });
+  try {
+    await ctx.agent.spawnTask(CATEGORY_PUSH_MESSAGE);
+    return true;
+  } catch {
+    await writeCategoryPushStatus(db, "failed", "カテゴリ反映の開始に失敗しました。もう一度お試しください。");
+    return false;
+  }
+}
+
 // ------------------------------------------------------- 自動（旧称: 自動議題／ローカル改善#6）
 //
 // 「自動」は上流リポジトリに無いローカル改善。1対1・グループの両方で、
@@ -1921,7 +1998,7 @@ async function kickImport(ctx: Ctx, db: Db): Promise<boolean> {
 // 履歴がある会話では文脈に沿った議題を基本とし、約2割の確率であえて
 // 無関係な議題（文脈以外の出所）を出す。履歴が無い会話では文脈以外の
 // 全出所からランダムに選ぶ。
-// 関係ない話題の頻度（2026-11-29）: 「自動の設定」で会話ごとに
+// 関係ない話題の頻度（2026-11-29）: 「自動設定」で会話ごとに
 // none / sometimes / often / always を保存する（characters / groups の
 // auto_topic_unrelated、既定 sometimes）。getTopicContext が
 // unrelated_frequency として材料へ渡し、TOPIC_MESSAGE の手順2がそれに
@@ -2251,6 +2328,28 @@ async function sweepStaleTopics(ctx: Ctx, db: Db) {
     }
   }
   if (kicked) ctx.invalidateQueries();
+}
+
+/**
+ * 一覧の「自動」タグ表示条件（listHome の auto_topic_active）: 自動投稿の
+ * 走査（scanAutoTopics）が投下対象にする条件のうち、時間経過だけに依存
+ * するもの（最後の発言から30分経過、議題失敗後の30分クールダウン）と
+ * 一時的な実行中状態（返信待ち・議題準備中）を除いた判定。発言がまだ無い
+ * 会話・最後の発言が利用者側の会話・最後のリクエストが failed の会話は、
+ * 設定がオンでもこのままでは発火しないため false になる。
+ */
+function autoTopicActive(args: {
+  enabled: number;
+  count: number;
+  lastIsCharacter: boolean;
+  latestStatus: string | null;
+}): boolean {
+  return (
+    args.enabled === 1 &&
+    args.count < TOPIC_MAX_AUTO &&
+    args.lastIsCharacter &&
+    args.latestStatus !== "failed"
+  );
 }
 
 /**
@@ -3064,8 +3163,25 @@ first_unread_seq: z.number().nullable(),
 // 一覧の「最近使用した順」用: そのキャラとの1対1で最後に発言があった時刻
 // （利用者・キャラどちらでも可）。会話が無い場合は null。
 last_activity_at: z.string().nullable(),
+// 最後の発言のプレビュー（一覧用、LINE風）: その会話の最後の発言本文を
+// 空白・改行を1つの空白へ畳んで先頭200文字までにしたもの。発言が無い
+// 場合は空文字。表示側は行幅に収まらない分を「…」で省略する。
+last_message_preview: z.string(),
 // 自動議題の自動投稿がオンかどうか（ローカル改善）。設定メニューの初期値用。
 auto_topic_enabled: z.boolean(),
+// 自動投稿の残り回数（ローカル改善）: 連続自動投稿の上限（TOPIC_MAX_AUTO）
+// から現在の連続自動投稿回数（auto_topic_count）を引いたもの。0未満には
+// ならない。自動がオンでも残り0なら一覧では通常表示に戻すために使う。
+auto_topic_remaining: z.number(),
+// 自動投稿が実際に発火し得る状態かどうか（一覧の「自動：N」タグと枠色の
+// 表示条件）。自動投稿の走査（scanAutoTopics）が投下対象にする条件のうち、
+// 時間経過だけに依存するもの（最後の発言から30分経過・議題失敗後の
+// クールダウン）を除いたもの: 自動がオン、残り回数が1以上、最後の発言が
+// 存在してキャラ側であること、最後のリクエストが failed でないこと。
+// 発言がまだ無い会話や、最後の発言が利用者側の会話は、設定がオンでも
+// 永遠に発火しないため false になる（オンという設定自体は
+// auto_topic_enabled が別に返す）。
+auto_topic_active: z.boolean(),
 });
 
 const requestInfoOut = z.object({
@@ -3150,6 +3266,87 @@ async function replaceCharacterCategories(db: Db, characterId: number, categoryI
   }
 }
 
+// ------------------------------------------------------- カテゴリの共通JSON形式（名前パス）
+//
+// アバター管理ツールと共通のJSON形式: キャラのJSONに categories を追加し、
+// 値は「名前パスの配列の配列」とする（例: [["ゲーム","任天堂","シリーズ名"],
+// ["アニメ","作品名"]]）。入れるのは直接付けた一番深いカテゴリだけ
+// で、カテゴリツリーの情報は別には渡さない。カテゴリIDはアプリ・利用者
+// ごとに異なるため交換の単位にせず、名前パスで識別する。形式識別子
+// （avatar-profile/1.0）は据え置きで、categories は追加フィールドとして扱う。
+
+/** カテゴリIDから、ルートからの名前パス（名前の配列）を組み立てる（出力用）。 */
+function categoryNamePath(rows: readonly CategoryRow[], id: number): string[] {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const names: string[] = [];
+  const seen = new Set<number>();
+  let cur: CategoryRow | undefined = byId.get(id);
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    names.unshift(cur.name);
+    cur = cur.parentId != null ? byId.get(cur.parentId) : undefined;
+  }
+  return names;
+}
+
+/**
+ * 共通JSON形式の categories（名前パスの配列）を解決してキャラへ割り当てる。
+ * パスを先頭から辿り、同じ親の下に同名のカテゴリがあればそれを使い、
+ * 無ければ作成する（途中の階層も自動作成）。一番深いカテゴリへ割り当て、
+ * 祖先除外の正規化（pruneAncestorCategoryIds）を適用する。形が不正なパス
+ * （空の配列、文字列でない・空白だけの要素を含むもの）は無視する。
+ */
+async function applyCategoryPaths(db: Db, characterId: number, rawPaths: unknown[]): Promise<void> {
+  const paths: string[][] = [];
+  for (const p of rawPaths) {
+    if (!Array.isArray(p) || p.length === 0) continue;
+    const segs: string[] = [];
+    let ok = true;
+    for (const s of p) {
+      if (typeof s !== "string" || !s.trim()) {
+        ok = false;
+        break;
+      }
+      segs.push(s.trim());
+    }
+    if (ok) paths.push(segs);
+  }
+  const rows = await allCategoryRows(db);
+  const resolved: number[] = [];
+  for (const segs of paths) {
+    let parentId: number | null = null;
+    let leafId: number | null = null;
+    for (const name of segs) {
+      const found = rows.find((r) => r.name === name && (r.parentId ?? null) === parentId);
+      if (found) {
+        leafId = found.id;
+      } else {
+        const ins = await db.insert(schema.categories).values({ name, parentId }).returning({ id: schema.categories.id });
+        const newRow: CategoryRow = { id: ins[0]!.id, name, parentId, createdAt: new Date() };
+        rows.push(newRow);
+        leafId = newRow.id;
+      }
+      parentId = leafId;
+    }
+    if (leafId != null) resolved.push(leafId);
+  }
+  const pruned = pruneAncestorCategoryIds(rows, [...new Set(resolved)]);
+  await replaceCharacterCategories(db, characterId, pruned);
+}
+
+/**
+ * 取り込みJSONの categories をキャラへ反映する（共通JSON形式）。
+ * フィールド自体が無い場合は割り当てを変更しない。フィールドがある場合
+ * （空配列を含む）は、その内容で置き換える。配列でない値は不正として
+ * 変更しない（壊れた値で既存の割り当てを消さないため）。
+ */
+async function applyProfileCategories(db: Db, profile: Record<string, unknown>, characterId: number): Promise<void> {
+  if (!("categories" in profile)) return;
+  const raw = profile["categories"];
+  if (!Array.isArray(raw)) return;
+  await applyCategoryPaths(db, characterId, raw);
+}
+
 // ------------------------------------------------------- 未返信・未読・最終活動の共通計算
 //
 // 1対1／グループの対ヘルパーは、差分が「どのテーブルの行を、どの発言者条件で
@@ -3192,23 +3389,45 @@ type TargetHomeStats = {
   unreadCount: number;
   firstUnreadSeq: number | null;
   lastActivityAt: string | null;
+  // 最後の発言のプレビュー（一覧用）: 本文（空白・改行を畳み先頭200文字まで）と、
+  // グループでキャラ発言の場合の発言者表示名（それ以外は空文字）。
+  // 発言が無い会話では本文は空文字。
+  lastMessagePreview: string;
+  lastMessageSpeaker: string;
+  // 最後の発言がキャラ側かどうか（発言が無い会話では false）。自動投稿の
+  // 走査（scanAutoTopics）は「最後の発言がキャラ側」の会話にしか投下
+  // しないため、一覧の「自動」タグ表示条件（auto_topic_active）の材料に
+  // する。判定は走査側と同一（1対1は speaker="character"、グループは
+  // kind="character"）。
+  lastIsCharacter: boolean;
 };
+
+/** 一覧プレビュー用に発言本文を整える: 空白・改行の連続を1つの空白へ畳み、
+ * 前後の空白を取り除き、先頭200文字までに切り詰める（表示側の省略は別途
+ * 行幅で行うため、ここでの切り詰めは転送量の上限としてだけ働く）。 */
+function previewText(body: string): string {
+  return body.replace(/\s+/g, " ").trim().slice(0, 200);
+}
 
 /** 一覧用: 1対1の発言を1回だけ読み、未返信数・未読数・先頭未読・最終活動を同じ行集合から算出する。 */
 async function chatHomeStats(db: Db, c: CharacterRow): Promise<TargetHomeStats> {
   const doneUpto = await lastDoneUpto(db, "chat", c.id);
   const rows = await db
-    .select({ seq: schema.messages.seq, speaker: schema.messages.speaker, createdAt: schema.messages.createdAt })
+    .select({ seq: schema.messages.seq, speaker: schema.messages.speaker, body: schema.messages.body, createdAt: schema.messages.createdAt })
     .from(schema.messages)
     .where(eq(schema.messages.characterId, c.id))
     .orderBy(asc(schema.messages.seq));
   const un = unrepliedFromRows(rows.filter((r) => r.speaker === "user"), doneUpto);
   const unread = unreadFromRows(rows.filter((r) => r.speaker === "character"), c.lastReadSeq);
+  const lastRow = rows[rows.length - 1];
   return {
     unrepliedCount: un.count,
     unreadCount: unread.count,
     firstUnreadSeq: unread.firstSeq,
     lastActivityAt: lastActivityFromRows(rows, null),
+    lastMessagePreview: lastRow ? previewText(lastRow.body) : "",
+    lastMessageSpeaker: "",
+    lastIsCharacter: lastRow?.speaker === "character",
   };
 }
 
@@ -3216,18 +3435,24 @@ async function chatHomeStats(db: Db, c: CharacterRow): Promise<TargetHomeStats> 
 async function groupHomeStats(db: Db, g: GroupRow): Promise<TargetHomeStats> {
   const doneUpto = await lastDoneUpto(db, "group", g.id);
   const rows = await db
-    .select({ seq: schema.groupMessages.seq, kind: schema.groupMessages.kind, createdAt: schema.groupMessages.createdAt })
+    .select({ seq: schema.groupMessages.seq, kind: schema.groupMessages.kind, speakerName: schema.groupMessages.speakerName, body: schema.groupMessages.body, createdAt: schema.groupMessages.createdAt })
     .from(schema.groupMessages)
     .where(eq(schema.groupMessages.groupId, g.id))
     .orderBy(asc(schema.groupMessages.seq));
   const un = unrepliedFromRows(rows.filter((r) => r.kind === "user"), doneUpto);
   // ナレーション（v3.1）も通常発言と同じく未読に数える。
   const unread = unreadFromRows(rows.filter((r) => r.kind === "character" || r.kind === "narration"), g.lastReadSeq);
+  const lastRow = rows[rows.length - 1];
   return {
     unrepliedCount: un.count,
     unreadCount: unread.count,
     firstUnreadSeq: unread.firstSeq,
     lastActivityAt: lastActivityFromRows(rows, g.createdAt) ?? g.createdAt.toISOString(),
+    lastMessagePreview: lastRow ? previewText(lastRow.body) : "",
+    // キャラ発言（なりきり発言を含む）の時だけ発言者名を付け、それ以外
+    // （利用者自身の発言・ナレーション・raw）は名前なしで本文だけ見せる。
+    lastMessageSpeaker: lastRow && lastRow.kind === "character" ? lastRow.speakerName : "",
+    lastIsCharacter: lastRow?.kind === "character",
   };
 }
 
@@ -3605,8 +3830,10 @@ function profileImageUrl(profile: Record<string, unknown>): string | undefined {
  * 別キャラとして重複登録されるのを防ぐ）。名前で見つけた場合は
  * source_profile_id を新しいIDへ付け替えるため、以後はIDで一致する。
  * 更新時は設定を上書きし、画像は渡された場合のみ差し替え、渡されなければ
- * 既存の画像を保持する。会話履歴・カテゴリ・参加グループはキャラ行に
- * 紐付くため、更新でも保持される。取り込み時点の元プロファイル更新日時
+ * 既存の画像を保持する。会話履歴・参加グループはキャラ行に紐付くため、
+ * 更新でも保持される。カテゴリはJSONの categories（名前パス）があれば
+ * その内容で置き換え、無ければ変更しない（applyProfileCategories）。
+ * 取り込み時点の元プロファイル更新日時
  * （JSON内の updated_at）は source_updated_at として記録される。
  *
  * opts.existing（冗長性レビュー B-3）: 一括取り込み（importCharactersBulk）は
@@ -3674,6 +3901,9 @@ async function importOneProfile(
       await replaceCharacterImage(ctx, db, row, imageBlobKey);
       row = { ...row, imageBlobKey };
     }
+    // カテゴリ（共通JSON形式）: JSONに categories があれば解決して割り当て
+    // 直す。無ければ既存の割り当てを変更しない。
+    await applyProfileCategories(db, profile, row.id);
     await logImportSettingsChange(db, opts.batchId, row.displayName);
     return {
       result: { id: existing.id, name: parts.name, display_name: row.displayName, is_new: false, has_image: !!row.imageBlobKey },
@@ -3682,6 +3912,8 @@ async function importOneProfile(
   }
   const displayName = await uniqueDisplayName(db, parts.name);
   const row = await insertCharacterFromParts(db, parts, opts.json, { displayName, imageBlobKey });
+  // カテゴリ（共通JSON形式）: 更新時と同じく、categories があれば割り当てる。
+  await applyProfileCategories(db, profile, row.id);
   await logImportSettingsChange(db, opts.batchId, displayName);
   return {
     result: { id: row.id, name: parts.name, display_name: displayName, is_new: true, has_image: !!imageBlobKey },
@@ -4108,6 +4340,7 @@ export const Actions = {
     request: z.object({}),
     response: z.object({
       char_sort: z.enum(["added", "gojuon", "recent"]),
+      char_sort_dir: z.enum(["asc", "desc"]),
       char_compact: z.boolean(),
       categories: z.array(z.object({ id: z.number(), name: z.string(), parent_id: z.number().nullable() })),
       characters: z.array(characterOut),
@@ -4123,9 +4356,15 @@ export const Actions = {
           request_status: z.string(),
           // 自動レビュー実行中かどうか（characters 側と同じ意味）。
           reviewing: z.boolean(),
-          // 「自動の設定」（自動投稿）が有効かどうか。一覧で有効なグループの
+          // 「自動設定」（自動投稿）が有効かどうか。一覧で有効なグループの
           // 行の枠色を変えて見分けるために使う（characters 側と同じ意味）。
           auto_topic_enabled: z.boolean(),
+          // 自動投稿の残り回数（characters 側と同じ意味）。自動がオンでも
+          // 残り0なら一覧の枠色とバッジは付けず、通常表示に戻す。
+          auto_topic_remaining: z.number(),
+          // 自動投稿が実際に発火し得る状態かどうか（characters 側と
+          // 同じ意味）。一覧の「自動：N」バッジと枠色はこの値で表示する。
+          auto_topic_active: z.boolean(),
           // このグループを対象にするスケジュール（既存グループ型）が1個以上
           // あるかどうか。一覧で自動より暗い青の枠色と「スケジュール」の
           // バッジを付けて見分けるために使う（自動と両方ある時は自動の
@@ -4135,6 +4374,11 @@ export const Actions = {
           // 一覧の更新順ソート用（設計書 v2.0 / A）: 最終発言時刻（自動生成分も
           // 含む）。発言が無い場合はグループ作成時刻で代用する。
           last_activity_at: z.string(),
+          // 最後の発言のプレビュー（一覧用、LINE風）: 最後の発言本文（空白・
+          // 改行を畳んで先頭200文字まで）と、キャラ発言の時の発言者表示名
+          // （それ以外は空文字）。発言が無い場合は本文は空文字。
+          last_message_preview: z.string(),
+          last_message_speaker: z.string(),
         }),
       ),
     }),
@@ -4163,7 +4407,15 @@ export const Actions = {
           category_ids: catIds,
           first_unread_seq: stats.firstUnreadSeq,
           last_activity_at: stats.lastActivityAt,
+          last_message_preview: stats.lastMessagePreview,
           auto_topic_enabled: c.autoTopicEnabled === 1,
+          auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - c.autoTopicCount),
+          auto_topic_active: autoTopicActive({
+            enabled: c.autoTopicEnabled,
+            count: c.autoTopicCount,
+            lastIsCharacter: stats.lastIsCharacter,
+            latestStatus: active?.status ?? latest?.status ?? null,
+          }),
         });
       }
       const groupRows = await db.select().from(schema.groups).orderBy(asc(schema.groups.id));
@@ -4192,9 +4444,18 @@ export const Actions = {
           request_status: info.status,
           reviewing: info.reviewing,
           auto_topic_enabled: g.autoTopicEnabled === 1,
+          auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - g.autoTopicCount),
+          auto_topic_active: autoTopicActive({
+            enabled: g.autoTopicEnabled,
+            count: g.autoTopicCount,
+            lastIsCharacter: stats.lastIsCharacter,
+            latestStatus: active?.status ?? latest?.status ?? null,
+          }),
           scheduled: scheduledGroupIds.has(g.id),
           first_unread_seq: stats.firstUnreadSeq,
           last_activity_at: stats.lastActivityAt ?? g.createdAt.toISOString(),
+          last_message_preview: stats.lastMessagePreview,
+          last_message_speaker: stats.lastMessageSpeaker,
         });
       }
       const savedSortRaw = await getMeta(db, "pref_char_sort");
@@ -4203,6 +4464,7 @@ export const Actions = {
       const categoryRows = await db.select().from(schema.categories).orderBy(asc(schema.categories.id));
       return {
         char_sort: savedSort,
+        char_sort_dir: ((await getMeta(db, "pref_char_sort_dir")) === "desc" ? "desc" : "asc") as "asc" | "desc",
         char_compact: (await getMeta(db, "pref_char_compact")) === "1",
         categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
         characters: charList,
@@ -4212,15 +4474,17 @@ export const Actions = {
   }),
 
   saveListPrefs: defineAction({
-    description: "キャラ一覧の並び替え・簡易表示の選択をサーバ側に保存し、次回開いた時も保持します。",
+    description: "キャラ一覧の並び替え（種類と昇順／降順）・簡易表示の選択をサーバ側に保存し、次回開いた時も保持します。",
     request: z.object({
       char_sort: z.enum(["added", "gojuon", "recent"]),
+      char_sort_dir: z.enum(["asc", "desc"]),
       char_compact: z.boolean(),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = getDb(ctx);
       await setMeta(db, "pref_char_sort", args.char_sort);
+      await setMeta(db, "pref_char_sort_dir", args.char_sort_dir);
       await setMeta(db, "pref_char_compact", args.char_compact ? "1" : "0");
       return { ok: true };
     },
@@ -4403,9 +4667,9 @@ export const Actions = {
       draft: draftOut,
       // 自動議題（ローカル改善）: 自動投稿の設定と、議題の準備中かどうか。
       auto_topic_enabled: z.boolean(),
-      // 関係ない話題の頻度（2026-11-29）: 「自動の設定」の現在値。
+      // 関係ない話題の頻度（2026-11-29）: 「自動設定」の現在値。
       auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
-      // リクエスト（2026-11-29）: 「自動の設定」の自由文の現在値。
+      // リクエスト（2026-11-29）: 「自動設定」の自由文の現在値。
       auto_topic_request: z.string(),
       topic_pending: z.boolean(),
       // 自動レビュー（2026-11-27）: この会話で走った自動レビューの結果。
@@ -4676,7 +4940,7 @@ export const Actions = {
   }),
 
   exportCharactersData: defineAction({
-    description: "キャラ情報の出力用: 指定したキャラクター（複数可）について、このアプリ内に保持している設定JSON（取り込み時の元JSON、またはこのアプリで作成・編集した設定JSON）を character.json の中身として返します。元JSONを保持していないキャラクターは、保持している現在の設定から avatar-profile 形式に組み立てたJSONを返します。画像のバイト列は含みません（画像はクライアント側が表示用URLから取得して一緒に出力します）。",
+    description: "キャラ情報の出力用: 指定したキャラクター（複数可）について、このアプリ内に保持している設定JSON（取り込み時の元JSON、またはこのアプリで作成・編集した設定JSON）を character.json の中身として返します。元JSONを保持していないキャラクターは、保持している現在の設定から avatar-profile 形式に組み立てたJSONを返します。どちらの場合も、そのキャラの現在のカテゴリ割り当てを共通JSON形式の categories（名前パスの配列の配列、直接付けた一番深いカテゴリだけ）として含めます。画像のバイト列は含みません（画像はクライアント側が表示用URLから取得して一緒に出力します）。",
     request: z.object({
       character_ids: z.array(z.number().int().positive()).min(1).max(200),
     }),
@@ -4691,22 +4955,39 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = getDb(ctx);
+      // カテゴリ（共通JSON形式）: 現在の割り当てを名前パスで categories へ
+      // 入れるため、カテゴリ行と割り当てを先に読む。
+      const catRows = await allCategoryRows(db);
+      const catMap = await categoryIdsByCharacter(db);
       const items: { character_id: number; display_name: string; json: string }[] = [];
       for (const id of [...new Set(args.character_ids)]) {
         const c = await getCharacterOrThrow(db, id);
+        // 直接付けた一番深いカテゴリだけを、ルートからの名前パスで表す。
+        const paths = (catMap.get(c.id) ?? [])
+          .map((cid) => categoryNamePath(catRows, cid))
+          .filter((p) => p.length > 0);
         let json = "";
         const raw = (c.sourceJson ?? "").trim();
         if (raw) {
-          try {
-            json = JSON.stringify(JSON.parse(raw), null, 2);
-          } catch {
+          const parsed = parseJsonRecord(raw);
+          if (parsed) {
+            // 保持JSONに古い categories があっても、現在の割り当てで上書きする。
+            parsed["categories"] = paths;
+            json = JSON.stringify(parsed, null, 2);
+          } else {
             json = raw;
           }
         } else {
           // 保持JSONが無いキャラは、現在の設定から avatar-profile 形式の
           // JSONを組み立てて書き出す（このアプリで一から作成したキャラは
           // 保持JSONがあるため通常は上の経路で書き出される）。
-          json = buildExportProfileJson(c);
+          const built = parseJsonRecord(buildExportProfileJson(c));
+          if (built) {
+            built["categories"] = paths;
+            json = JSON.stringify(built, null, 2);
+          } else {
+            json = buildExportProfileJson(c);
+          }
         }
         items.push({ character_id: c.id, display_name: c.displayName, json });
       }
@@ -4897,7 +5178,7 @@ export const Actions = {
   }),
 
   importCharacter: defineAction({
-    description: "avatar-profile v1.0 の書き出しJSON（＋任意で画像base64）からキャラクターを取り込みます。既存キャラの照合はプロファイルIDで行い、IDで見つからない場合はプロファイルの name と完全一致する既存キャラを更新対象とし、そのキャラのプロファイルIDを新しいIDへ付け替えます（取り込み元でIDが作り直されても重複登録されません）。更新時は設定を上書きし（画像は渡された場合のみ差し替え、渡されなければ既存の画像を保持します）、会話履歴・カテゴリ・参加グループは保持します。batch_id を渡すと、一括取り込み全体の設定変更ログが1件に集約されます。",
+    description: "avatar-profile v1.0 の書き出しJSON（＋任意で画像base64）からキャラクターを取り込みます。既存キャラの照合はプロファイルIDで行い、IDで見つからない場合はプロファイルの name と完全一致する既存キャラを更新対象とし、そのキャラのプロファイルIDを新しいIDへ付け替えます（取り込み元でIDが作り直されても重複登録されません）。更新時は設定を上書きし（画像は渡された場合のみ差し替え、渡されなければ既存の画像を保持します）、会話履歴・参加グループは保持します。カテゴリは、JSONに共通形式の categories（名前パスの配列の配列）がある場合だけ、その内容で置き換えます（パスを辿って同名・同親のカテゴリを再利用し、無い階層は自動作成して一番深いカテゴリへ割り当て、祖先除外の正規化を適用）。categories が無いJSONではカテゴリを変更しません。batch_id を渡すと、一括取り込み全体の設定変更ログが1件に集約されます。",
     request: z.object({
       json: z.string().min(1).max(2_000_000),
       image_url: z.string().max(2000).optional(),
@@ -4929,7 +5210,7 @@ export const Actions = {
   // 読んで1件ずつ書く」手順はこの一括手順に置き換えた（importCharacter
   // 自体は互換のため残す）。
   importCharactersBulk: defineAction({
-    description: "アバター総合管理の exportAllProfiles の結果（プロファイルID・名前・更新日時・本体JSONの配列）を一括で受け取り、差分判定と取り込みをサーバ側でまとめて行います。既存キャラとの照合は importCharacter と同じ規則（プロファイルID優先、無ければ名前の完全一致で更新対象としIDを付け替え）。記録済みの source_updated_at とエントリの updated_at が一致するもの（および記録の方が新しいもの）はスキップし、新規・変更されたものだけを取り込みます（設定の上書き、画像はプロファイル内の参照からサーバ側で直接取得＋完全性チェック、壊れた画像は保存しない・既存の正常な画像は消さない、会話履歴・カテゴリ・参加グループは保持、source_updated_at を記録）。応答には追加・更新・スキップ・失敗の件数と、項目ごとの結果を含みます。1件の失敗で全体は止めず、その項目だけ failed として理由を返します。",
+    description: "アバター総合管理の exportAllProfiles の結果（プロファイルID・名前・更新日時・本体JSONの配列）を一括で受け取り、差分判定と取り込みをサーバ側でまとめて行います。既存キャラとの照合は importCharacter と同じ規則（プロファイルID優先、無ければ名前の完全一致で更新対象としIDを付け替え）。記録済みの source_updated_at とエントリの updated_at が一致するもの（および記録の方が新しいもの）はスキップし、新規・変更されたものだけを取り込みます（設定の上書き、画像はプロファイル内の参照からサーバ側で直接取得＋完全性チェック、壊れた画像は保存しない・既存の正常な画像は消さない、会話履歴・参加グループは保持、カテゴリはプロファイルの categories（名前パス）があればその内容で置き換え・無ければ変更しない、source_updated_at を記録）。応答には追加・更新・スキップ・失敗の件数と、項目ごとの結果を含みます。1件の失敗で全体は止めず、その項目だけ failed として理由を返します。",
     request: z.object({
       entries: z
         .array(
@@ -5146,6 +5427,74 @@ export const Actions = {
     },
   }),
 
+  listCharacterCategoryAssignments: defineAction({
+    description: "カテゴリのアバター管理への反映用: カテゴリが1つ以上割り当てられている全キャラについて、名前（name）と現在のカテゴリ割り当てを共通JSON形式の categories（名前パスの配列の配列、直接付けた一番深いカテゴリだけ）で返します。カテゴリ未割り当てのキャラは含みません。読み取り専用です。",
+    request: z.object({}),
+    response: z.object({
+      assignments: z.array(
+        z.object({
+          name: z.string(),
+          categories: z.array(z.array(z.string())),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      const chars = await db.select().from(schema.characters).orderBy(asc(schema.characters.id));
+      const catRows = await allCategoryRows(db);
+      const catMap = await categoryIdsByCharacter(db);
+      const assignments: { name: string; categories: string[][] }[] = [];
+      for (const c of chars) {
+        const ids = catMap.get(c.id) ?? [];
+        if (ids.length === 0) continue;
+        assignments.push({ name: c.name, categories: ids.map((id) => categoryNamePath(catRows, id)) });
+      }
+      return { assignments };
+    },
+  }),
+
+  requestCategoryPush: defineAction({
+    description: "キャラチャット側で登録されているカテゴリ割り当てを、アバター総合管理アプリの同名プロファイルへ適用する仲介タスクを起動します（名前パスの解決と割り当て置き換えは仲介がアバター管理側の既存アクションで行います）。反映中は二重起動しません。",
+    request: z.object({}),
+    response: okResponse,
+    async handler(ctx): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      await kickCategoryPush(ctx, db);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getCategoryPushStatus: defineAction({
+    description: "カテゴリのアバター管理への反映の状態を返します（idle / running / done / failed、開始・終了時刻、適用・スキップ件数などを含む報告文）。running のまま20分を超えた場合は時間切れとして failed に確定させて返します。",
+    request: z.object({}),
+    response: z.object({
+      state: z.enum(["idle", "running", "done", "failed"]),
+      started_at: z.string().nullable(),
+      finished_at: z.string().nullable(),
+      note: z.string(),
+    }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      return readCategoryPushStatus(db);
+    },
+  }),
+
+  reportCategoryPushResult: defineAction({
+    description: "カテゴリ反映の仲介用: 反映の完了・失敗を記録します。note には適用したプロファイル数・スキップしたキャラ数・新規作成したカテゴリ数を必ず含めてください。記録された状態は getCategoryPushStatus で取得でき、キャラ追加シートに表示されます。",
+    request: z.object({
+      ok: z.boolean(),
+      note: z.string().trim().max(2000).default(""),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      await writeCategoryPushStatus(db, args.ok ? "done" : "failed", args.note);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
   createGroup: defineAction({
     description: "1〜8人のキャラクターでグループチャットを作成します（なりきり機能で利用者自身も参加できるため、1人から作成できます）。ゲスト・モブの許可（allow_guests / allow_mobs）とナレーションの許可（allow_narration）も作成時に指定できます。auto_title=true（名前おまかせ）の時は、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名として代入され直します。",
     request: z.object({
@@ -5277,7 +5626,7 @@ export const Actions = {
       draft: draftOut,
       // 自動議題（ローカル改善）: 自動投稿の設定と、議題の準備中かどうか。
       auto_topic_enabled: z.boolean(),
-      // 関係ない話題の頻度（2026-11-29）: 「自動の設定」の現在値。
+      // 関係ない話題の頻度（2026-11-29）: 「自動設定」の現在値。
       auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
       auto_topic_request: z.string(),
       topic_pending: z.boolean(),
@@ -6115,11 +6464,11 @@ export const Actions = {
       reason: z.string(),
       auto: z.boolean(),
       target_name: z.string(),
-      // 関係ない話題の頻度（2026-11-29）: その会話の「自動の設定」の値。
+      // 関係ない話題の頻度（2026-11-29）: その会話の「自動設定」の値。
       // 仲介は TOPIC_MESSAGE の手順2でこれに従い、無関係な議題の回に
       // するかどうかを決める。ok=false の時は既定の "sometimes"。
       unrelated_frequency: z.enum(["none", "sometimes", "often", "always"]),
-      // リクエスト（2026-11-29）: その会話の「自動の設定」の自由文。
+      // リクエスト（2026-11-29）: その会話の「自動設定」の自由文。
       // スケジュール経由ではスケジュール側の値を返す。ok=false の時は空。
       auto_topic_request: z.string(),
       today: z.string(),
