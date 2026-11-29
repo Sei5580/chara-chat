@@ -492,6 +492,12 @@ export const TEXTS = {
     groupDeleteDesc: GROUP_DELETE_DESC,
     groupDeleteFailed: "グループの削除に失敗しました",
     groupDissolved: "解散済み（ログの閲覧のみ）",
+    // グループ一覧で「自動の設定」が有効なグループの行に付ける表示。
+    // 無効なグループには何も表示しない。
+    autoOnBadge: "自動",
+    // グループ一覧で、そのグループを対象にするスケジュールが1個以上ある
+    // グループの行に付ける表示。自動のバッジと併記できる。
+    scheduleOnBadge: "スケジュール",
     prevPage: "前のページ",
     nextPage: "次のページ",
     pageIndicator: (page: number, count: number, total: number) =>
@@ -593,6 +599,7 @@ export const TEXTS = {
     autoTopicStartLabel: "冒頭に議題を自動投稿",
     autoTopicStartNote:
       "オンにすると、発火したとき通常の冒頭生成の代わりに、会話の冒頭で「自動」ボタンが押されたときと同じ処理を行います。議題を生成して投稿します。",
+    automationSettingsButton: "自動化の設定",
     guestMobNarrationHeading: "ゲスト・モブ・ナレーション（作成されるグループに引き継がれます）",
     flavorsHeading: "フレーバー（作成されるグループに引き継がれます）",
     flavorsNote:
@@ -704,19 +711,9 @@ export const TEXTS = {
     title: "グループを作る",
     nameLabel: "グループ名（任意）",
     namePlaceholder: "空欄なら参加キャラ名から自動で付けます",
-    autoTitleLabel: "名前はおまかせ",
-    autoTitleDesc:
-      "オンにすると、返信が生成されるたびに、その掛け合いの内容を要約したタイトルがグループ名に代入されます。",
+    autoTitleLabel: "グループ名はおまかせ",
     membersHeading: "参加キャラクター（1〜8人）",
-    membersNote:
-      "1人だけでも作れます。作成後に「なりきり」を設定すると、自分がそのキャラとして参加できます。",
     joinAria: (name: string) => `${name}を参加させる`,
-    guestMobNarrationHeading: "ゲスト・モブ・ナレーション",
-    guestMobNarrationNote:
-      "オンにすると、会話の流れに応じて参加者以外が混じることがあります。作成後もグループの設定から変えられます。",
-    guestLabel: "ゲスト（参加していないキャラが名前つきで入ることがある）",
-    mobLabel: "モブ（住民・生徒などの名前のない人々が入ることがある）",
-    narrationLabel: "ナレーション（背景説明・場面転換・時間経過の説明が入ることがある）",
     maxMembersError: "グループは最大8人までです。",
     selectRequired: "キャラクターを1人以上選んでください。",
     createFailed: "作成に失敗しました",
@@ -753,9 +750,18 @@ export const TEXTS = {
     autoPostToggleAria: "自動の自動投稿をオンにする",
     autoPostLabel: "自動投稿",
     autoPostDesc: "入力待ちが30分続いたら、議題を自動で投稿します（既定はオフ）。",
-    menuLabel: AUTO_TOPIC_SETTINGS,
-    menuDescChat:
-      "トークの前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します（このキャラとの会話だけの設定です）",
+    // 関係ない話題の頻度（2026-11-29）: スライダーの見出しと4段階のラベル。
+    // 説明文は付けない（利用者の指定）。
+    unrelatedLabel: "関係ない話題",
+    unrelatedAria: "関係ない話題の頻度",
+    unrelatedLevels: ["無し", "時々", "多い", "常に"],
+    requestLabel: "リクエスト",
+    requestAria: "リクエスト",
+    requestPlaceholder: "例: 旅行の話をしてほしい",
+    requestDesc: "自動で生成する文章について、どういう物を生成してほしいかを書けます。",
+    automationSettingsButton: "自動化の設定",
+    automationSettingsTitle: "自動化の設定",
+    automationSettingsAria: "自動化の設定",
     postFailed: "議題の投下に失敗しました",
     pendingBanner: "議題を準備中です…少し待つと議題が投稿されます。",
     buttonAria: "自動で議題を投下する",
@@ -799,6 +805,9 @@ export const TEXTS = {
   chatMenu: {
     menuAria: "チャット設定メニュー",
     title: (name: string) => `${name}の設定`,
+    autoTopic: AUTO_TOPIC_SETTINGS,
+    autoTopicDesc:
+      "トークの前ならランダム、トーク中なら会話にちなんだ議題を自動で出します。入力待ちが30分続いた時の自動投稿もここで設定します（このキャラとの会話だけの設定です）",
     clearHistory: "チャット履歴を削除",
     clearHistoryDesc: "このキャラクターとの会話ログを全て消します（元には戻せません）",
   },

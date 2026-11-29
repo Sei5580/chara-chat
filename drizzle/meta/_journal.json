@@ -197,6 +197,20 @@
       "when": 1795847358611,
       "tag": "0028_add_review_mode_persistence",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1795896837400,
+      "tag": "0029_add_auto_topic_unrelated_frequency",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1795897295841,
+      "tag": "0030_add_auto_topic_request",
+      "breakpoints": true
     }
   ]
 }
