@@ -3536,9 +3536,6 @@ function HomeView({ go }: { go: (v: View) => void }) {
   // キャラ1件の描画（簡易表示の行／カード表示）。
   const renderCharRow = (c: CharacterItem, showChip: boolean = true) => (
     <div key={c.id} className="relative flex items-center gap-3 rounded-2xl px-3 py-2" style={{ background: "var(--surface)" }}>
-      {c.unread_count > 0 && (
-        <span aria-hidden="true" className="absolute inset-x-0 top-0 h-1 rounded-t-2xl" style={{ background: "var(--danger)" }} />
-      )}
       <button
         type="button"
         onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
@@ -3568,9 +3565,6 @@ function HomeView({ go }: { go: (v: View) => void }) {
 
   const renderCharCard = (c: CharacterItem, showChip: boolean = true) => (
     <div key={c.id} className="relative rounded-3xl p-4" style={{ background: "var(--surface)" }}>
-      {c.unread_count > 0 && (
-        <span aria-hidden="true" className="absolute inset-x-0 top-0 h-1 rounded-t-3xl" style={{ background: "var(--danger)" }} />
-      )}
       <button
         type="button"
         onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
@@ -3847,9 +3841,6 @@ function HomeView({ go }: { go: (v: View) => void }) {
                       : "2px solid transparent",
                 }}
               >
-                {g.unread_count > 0 && (
-                  <span aria-hidden="true" className="absolute inset-x-0 top-0 h-1 rounded-t-3xl" style={{ background: "var(--danger)" }} />
-                )}
                 <button
                   type="button"
                   onClick={() => openView({ kind: "group", groupId: g.id, unreadFromSeq: g.first_unread_seq })}

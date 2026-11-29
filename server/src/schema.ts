@@ -29,6 +29,18 @@ const historyBoundarySeqCol = () => integer("history_boundary_seq").notNull().de
 const currentSegmentNoCol = () => integer("current_segment_no").notNull().default(1);
 const autoTopicEnabledCol = () => integer("auto_topic_enabled").notNull().default(0);
 const autoTopicCountCol = () => integer("auto_topic_count").notNull().default(0);
+// 関係ない話題の頻度（2026-11-29）: 「自動」の議題生成で、会話の流れと
+// 無関係な議題を出す頻度。none = 出さない / sometimes = 時々（従来の
+// 約2割と同等）/ often = 多め / always = 常に無関係な議題にする。
+// 既定は sometimes（従来の挙動）。characters / groups で共用する。
+const autoTopicUnrelatedCol = () =>
+  text("auto_topic_unrelated", { enum: ["none", "sometimes", "often", "always"] })
+    .notNull()
+    .default("sometimes");
+// リクエスト（2026-11-29）: 「自動」で生成する文章について、どういう物を
+// 生成してほしいかを自由文で指定する。空は指定なし。characters / groups /
+// schedules で共用する（schedules は議題を自動投稿する時の上書き用）。
+const autoTopicRequestCol = () => text("auto_topic_request").notNull().default("");
 const noHistoryCol = () => integer("no_history").notNull().default(0);
 const segmentNoCol = () => integer("segment_no").notNull().default(1);
 const failReasonCol = () => text("fail_reason").notNull().default("");
@@ -89,6 +101,10 @@ export const characters = sqliteTable("characters", {
   // （上限3回で停止し、利用者が発言すると0に戻る）。
   autoTopicEnabled: autoTopicEnabledCol(),
   autoTopicCount: autoTopicCountCol(),
+  // 関係ない話題の頻度（2026-11-29）: 「自動の設定」でチャットごとに保存する。
+  autoTopicUnrelated: autoTopicUnrelatedCol(),
+  // リクエスト（2026-11-29）: 「自動の設定」でチャットごとに保存する自由文。
+  autoTopicRequest: autoTopicRequestCol(),
   // 自動レビュー（2026-11-27）: 旧・キャラごとの ON/OFF。2026-11-28 の
   // 起動方式変更で起動判定には使われなくなった（カラムのみ残置）。自動
   // レビューの詳細は reviews.review_kind = "auto" の行を参照。
@@ -179,6 +195,10 @@ export const groups = sqliteTable("groups", {
   // 連続自動投稿は上限3回で停止し、利用者が発言すると0に戻る。
   autoTopicEnabled: autoTopicEnabledCol(),
   autoTopicCount: autoTopicCountCol(),
+  // 関係ない話題の頻度（2026-11-29）: characters 側と同じ意味。
+  autoTopicUnrelated: autoTopicUnrelatedCol(),
+  // リクエスト（2026-11-29）: characters 側と同じ意味。
+  autoTopicRequest: autoTopicRequestCol(),
   // ナレーション（設計書 v3.1）: 1 の時、生成で会話の背景説明・場面転換・
   // 時間経過の説明（ナレーション）が入ることがある。誰かの台詞ではなく、
   // 次の会話までに起きた事をただ記載する。既定は 0（従来通り入れない）。
@@ -389,6 +409,11 @@ export const schedules = sqliteTable("schedules", {
   // 始める。既存グループ型・新規チャット型のどちらにも効く。既定は 0
   // （従来通り通常の冒頭生成）。
   autoTopicStart: integer("auto_topic_start").notNull().default(0),
+  // 議題の自動投稿用の自動化設定（2026-11-29）: auto_topic_start が 1 の時、
+  // そのスケジュールが議題を生成する時に使う頻度とリクエスト。スケジュール
+  // ごとに保存し、対象チャット／グループ側の設定より優先する。
+  autoTopicUnrelated: autoTopicUnrelatedCol(),
+  autoTopicRequest: autoTopicRequestCol(),
   // 旧「履歴を使う」設定（v2.0）: 設計書 v3.2 でスケジュール側の選択肢は廃止され、
   // 履歴の使用設定はチャット／グループ側へ移った（新規チャット型は毎回まっさら、
   // 既存グループ型はグループ自身の設定に従う）。use_history カラムは DB
