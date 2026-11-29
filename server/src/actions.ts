@@ -3959,6 +3959,59 @@ async function listImageFetchFailures(db: Db): Promise<ImageFetchFailureRow[]> {
   return db.select().from(schema.imageFetchFailures).orderBy(desc(schema.imageFetchFailures.updatedAt));
 }
 
+/** プロファイルの代表画像オブジェクト（is_primary、無ければ先頭）を返す。 */
+function profilePrimaryImage(profile: Record<string, unknown>): Record<string, unknown> {
+  const imgs = Array.isArray(profile["images"]) ? (profile["images"] as unknown[]) : [];
+  const primary = imgs.find((i) => !!objVal(i)["is_primary"]) ?? imgs[0];
+  return objVal(primary);
+}
+
+/** 代表画像に埋め込まれた thumb_base64（data URL でも生 base64 でも可）を取り出す。 */
+function profileThumbBase64(profile: Record<string, unknown>): string | undefined {
+  const v = profilePrimaryImage(profile)["thumb_base64"];
+  return typeof v === "string" && v.trim() ? v : undefined;
+}
+
+/**
+ * 取得可能なURLが無い場合に detail へ残す生の参照値（代表画像の url → file →
+ * image_base.image_ref の順で、文字列として残っている最初の値）。
+ */
+function profileRawImageRef(profile: Record<string, unknown>): string {
+  const primary = profilePrimaryImage(profile);
+  const candidates = [primary["url"], primary["file"], objVal(profile["image_base"])["image_ref"]];
+  for (const c of candidates) {
+    if (typeof c === "string" && c) return c;
+  }
+  return "";
+}
+
+/** プロファイルに代表画像の指定があるか（url/file/thumb_base64/image_ref のいずれか）。 */
+function profileHasImageDesignation(profile: Record<string, unknown>): boolean {
+  const primary = profilePrimaryImage(profile);
+  if (Object.keys(primary).length > 0) return true;
+  const ref = objVal(profile["image_base"])["image_ref"];
+  return typeof ref === "string" && !!ref;
+}
+
+/**
+ * base64（data URL でも生でも可）を画像バイト列へ復号し、取得画像と同じ検証
+ * （MIMEスニッフィング・完全性チェック・上限）を通す。
+ */
+function decodeBase64Image(data: string): FetchImageResult {
+  const stripped = data.trim().replace(/^data:[^;,]+;base64,/i, "").replace(/\s+/g, "");
+  if (!stripped) return { ok: false, reason: "invalid_image", detail: "base64データが空でした" };
+  const bytes = new Uint8Array(Buffer.from(stripped, "base64"));
+  if (!bytes.length) return { ok: false, reason: "invalid_image", detail: "base64データを復号できませんでした" };
+  if (bytes.length > IMAGE_FETCH_MAX_BYTES) {
+    return { ok: false, reason: "too_large", detail: `画像サイズが上限を超えています (${bytes.length} bytes)` };
+  }
+  const mime = validImageMime(bytes);
+  if (!mime) {
+    return { ok: false, reason: "invalid_image", detail: "画像として検証できませんでした（形式不明、または途中で切れています）" };
+  }
+  return { ok: true, bytes, mime };
+}
+
 /** プロフィール変換結果（parts）からキャラ行を新規作成し、作成した行を返す。 */
 async function insertCharacterFromParts(
   db: Db,
@@ -4020,14 +4073,15 @@ function profileSourceImageFileUrl(profile: Record<string, unknown>): string | u
  * する（取り込み元アプリの作り直し等でプロファイルIDが変わった場合に
  * 別キャラとして重複登録されるのを防ぐ）。名前で見つけた場合は
  * source_profile_id を新しいIDへ付け替えるため、以後はIDで一致する。
- * 更新時は設定を上書きし、画像は渡された場合のみ差し替え、渡されなければ
- * 既存の画像を保持する。会話履歴・参加グループはキャラ行に紐付くため、
- * 更新でも保持される。カテゴリはJSONの categories（名前パス）があれば
- * その内容で置き換え、無ければ変更しない（applyProfileCategories）。
- * 取り込み時点の元プロファイル更新日時
+ * 更新時は設定を上書きし、画像は取得できれば差し替え（image_url が
+ * 渡されなくてもプロファイル内の代表画像URLから導出して取得を試みる）、
+ * 取得できなければ既存の画像を保持する。会話履歴・参加グループは
+ * キャラ行に紐付くため、更新でも保持される。カテゴリはJSONの
+ * categories（名前パス）があればその内容で置き換え、無ければ変更しない
+ * （applyProfileCategories）。取り込み時点の元プロファイル更新日時
  * （JSON内の updated_at）は source_updated_at として記録される。
  *
- * opts.existing（冗長性レビュー B-3）: 一括取り込み（importCharactersBulk）は
+ * opts.existing: 一括取り込み（importCharactersBulk）は
  * 全キャラの照合マップを既に持っているため、照合済みの既存行（一致なしは
  * null）を渡せる。undefined でない場合はその行を照合結果として使い、この
  * 関数内の DB 照合（ID照合＋名前照合）は行わない。単発取り込み
@@ -4049,24 +4103,8 @@ async function importOneProfile(
   const ver = profile["format_version"];
   if (ver !== undefined && ver !== "1.0") throw new Error(`未知の形式バージョンです: ${String(ver)}`);
   const parts = profileToParts(profile);
-  let imageBlobKey: string | null = null;
-  // 画像はまず image_url からサーバ側で直接取得する（バイト列を仲介の
-  // テキスト経由で運ぶと途中で切れて壊れるため）。base64 は予備経路で、
-  // どちらの経路でも完全性チェックを通った画像だけを保存する。壊れた
-  // 画像は保存せず、既存の画像も消さない（次回の再取り込みで回復する）。
-  if (opts.imageUrl) {
-    const got = await fetchImageBytes(ctx, opts.imageUrl);
-    if (got) {
-      imageBlobKey = await saveCharacterImageBlob(ctx, parts.sourceProfileId, got.bytes, got.mime);
-    }
-  }
-  if (!imageBlobKey && opts.imageBase64) {
-    const bytes = new Uint8Array(Buffer.from(opts.imageBase64, "base64"));
-    const mime = validImageMime(bytes);
-    if (mime) {
-      imageBlobKey = await saveCharacterImageBlob(ctx, parts.sourceProfileId, bytes, mime);
-    }
-  }
+  // 既存キャラの照合は画像取得より先に行う（更新時の失敗の扱いが
+  // 「既存キャラが画像を持っているか」に依存するため）。
   let existing: CharacterRow | null;
   if (opts.existing !== undefined) {
     // 呼び出し側（一括取り込み）が照合済み。その結果を正とし、DB 照合はしない。
@@ -4081,6 +4119,64 @@ async function importOneProfile(
       existing = byName.sort((a, b) => a.id - b.id)[0] ?? null;
     }
   }
+  // 画像の優先順位:
+  // ① URL取得（導出URLを含む）→ ② 明示 imageBase64 → ③ thumb_base64。
+  // imageUrl が渡されなかった場合はプロファイルから導出して取得を試みる。
+  // どの経路でも完全性チェックを通った画像だけを保存する。壊れた画像は
+  // 保存せず、既存の画像も消さない（次回の再取り込みで回復する）。
+  let imageBlobKey: string | null = null;
+  let savedImageSha256: string | null = null;
+  let failure: ImageFetchFailureInfo | null = null;
+  const fetchUrl = opts.imageUrl ?? profileImageUrl(profile);
+  if (fetchUrl) {
+    const got = await fetchImageBytesDetailed(ctx, fetchUrl);
+    if (got.ok) {
+      imageBlobKey = await saveCharacterImageBlob(ctx, parts.sourceProfileId, got.bytes, got.mime);
+      savedImageSha256 = await sha256Hex(got.bytes);
+    } else {
+      failure = { reason: got.reason, url: fetchUrl, detail: got.detail, sourceProfileId: parts.sourceProfileId };
+    }
+  }
+  if (!imageBlobKey && opts.imageBase64) {
+    const decoded = decodeBase64Image(opts.imageBase64);
+    if (decoded.ok) {
+      imageBlobKey = await saveCharacterImageBlob(ctx, parts.sourceProfileId, decoded.bytes, decoded.mime);
+      savedImageSha256 = await sha256Hex(decoded.bytes);
+    } else if (!failure) {
+      failure = {
+        reason: decoded.reason,
+        url: fetchUrl ?? "",
+        detail: `明示的に渡された画像データが壊れています: ${decoded.detail}`,
+        sourceProfileId: parts.sourceProfileId,
+      };
+    }
+  }
+  if (!imageBlobKey) {
+    const thumb = profileThumbBase64(profile);
+    if (thumb) {
+      const decoded = decodeBase64Image(thumb);
+      if (decoded.ok) {
+        imageBlobKey = await saveCharacterImageBlob(ctx, parts.sourceProfileId, decoded.bytes, decoded.mime);
+        savedImageSha256 = await sha256Hex(decoded.bytes);
+      } else if (!failure) {
+        failure = {
+          reason: decoded.reason,
+          url: fetchUrl ?? "",
+          detail: `thumb_base64 が壊れています: ${decoded.detail}`,
+          sourceProfileId: parts.sourceProfileId,
+        };
+      }
+    }
+  }
+  if (!imageBlobKey && !failure && profileHasImageDesignation(profile)) {
+    // アップロード型などで、取得可能な http(s) URL も thumb_base64 も無い。
+    failure = {
+      reason: "no_fetchable_url",
+      url: "",
+      detail: profileRawImageRef(profile),
+      sourceProfileId: parts.sourceProfileId,
+    };
+  }
   if (existing) {
     // プロファイルIDの付け替えは、設定適用の更新へ相乗りさせる（別の update に分けない）。
     const extraSet =
@@ -4088,26 +4184,82 @@ async function importOneProfile(
         ? { sourceProfileId: parts.sourceProfileId }
         : undefined;
     let row = await applyProfileToCharacter(db, existing, profile, opts.json, { extraSet });
+    // 取得した画像が既存の画像とバイト単位で同じ（sha256 が一致）なら、
+    // blob の作り直しと差し替えを省き、結果は unchanged とする。
+    let imageUnchanged = false;
     if (imageBlobKey) {
-      await replaceCharacterImage(ctx, db, row, imageBlobKey);
-      row = { ...row, imageBlobKey };
+      if (savedImageSha256 && existing.imageSha256 === savedImageSha256) {
+        imageUnchanged = true;
+        try {
+          await ctx.blobs.delete(imageBlobKey);
+        } catch {
+          /* 重複 blob の削除失敗は無視する */
+        }
+      } else {
+        // replaceCharacterImage の成功で失敗記録は自動解消される。
+        await replaceCharacterImage(ctx, db, row, imageBlobKey, savedImageSha256 ?? undefined);
+        row = { ...row, imageBlobKey, imageSha256: savedImageSha256 };
+      }
     }
     // カテゴリ（共通JSON形式）: JSONに categories があれば解決して割り当て
     // 直す。無ければ既存の割り当てを変更しない。
     await applyProfileCategories(db, profile, row.id);
     await logImportSettingsChange(db, opts.batchId, row.displayName);
+    // 確定後フック: 画像が取れなかった場合の失敗記録。既存キャラが
+    // 画像を持っている場合は記録せず logOnly とし、image_failed は false。
+    let imageFailed = false;
+    if (!imageBlobKey && failure) {
+      if (existing.imageBlobKey) {
+        await recordImageFetchFailure(db, row.id, failure, { logOnly: true });
+      } else {
+        await recordImageFetchFailure(db, row.id, failure);
+        imageFailed = true;
+      }
+    }
     return {
-      result: { id: existing.id, name: parts.name, display_name: row.displayName, is_new: false, has_image: !!row.imageBlobKey },
+      result: {
+        id: existing.id,
+        name: parts.name,
+        display_name: row.displayName,
+        is_new: false,
+        has_image: !!row.imageBlobKey,
+        image_failed: imageFailed,
+        image_fail_reason: imageFailed && failure ? failure.reason : "",
+        image_fail_detail: imageFailed && failure ? failure.detail : "",
+        // 画像結果の常時返却: 失敗したが既存画像を保持した場合は
+        // image_failed の値によらず failed_kept_existing で返す
+        // （送り手が成功と誤認しないため）。取得した画像が既存と
+        // 同一だった場合は unchanged。
+        image_status: imageUnchanged ? "unchanged" : imageBlobKey ? "updated" : failure ? (existing.imageBlobKey ? "failed_kept_existing" : "failed") : "unchanged",
+        image_reason: !imageBlobKey && failure ? failure.reason : null,
+      },
       row,
     };
   }
   const displayName = await uniqueDisplayName(db, parts.name);
-  const row = await insertCharacterFromParts(db, parts, opts.json, { displayName, imageBlobKey });
+  const row = await insertCharacterFromParts(db, parts, opts.json, { displayName, imageBlobKey, imageSha256: savedImageSha256 });
   // カテゴリ（共通JSON形式）: 更新時と同じく、categories があれば割り当てる。
   await applyProfileCategories(db, profile, row.id);
   await logImportSettingsChange(db, opts.batchId, displayName);
+  // 確定後フック: 新規取り込みで画像が取れなかった場合は失敗を記録する。
+  let imageFailed = false;
+  if (!imageBlobKey && failure) {
+    await recordImageFetchFailure(db, row.id, failure);
+    imageFailed = true;
+  }
   return {
-    result: { id: row.id, name: parts.name, display_name: displayName, is_new: true, has_image: !!imageBlobKey },
+    result: {
+      id: row.id,
+      name: parts.name,
+      display_name: displayName,
+      is_new: true,
+      has_image: !!imageBlobKey,
+      image_failed: imageFailed,
+      image_fail_reason: imageFailed && failure ? failure.reason : "",
+      image_fail_detail: imageFailed && failure ? failure.detail : "",
+      image_status: imageBlobKey ? "updated" : failure ? "failed" : "unchanged",
+      image_reason: !imageBlobKey && failure ? failure.reason : null,
+    },
     row,
   };
 }
@@ -5395,7 +5547,7 @@ export const Actions = {
   }),
 
   importCharacter: defineAction({
-    description: "avatar-profile v1.0 の書き出しJSON（＋任意で画像base64）からキャラクターを取り込みます。既存キャラの照合はプロファイルIDで行い、IDで見つからない場合はプロファイルの name と完全一致する既存キャラを更新対象とし、そのキャラのプロファイルIDを新しいIDへ付け替えます（取り込み元でIDが作り直されても重複登録されません）。更新時は設定を上書きし（画像は渡された場合のみ差し替え、渡されなければ既存の画像を保持します）、会話履歴・参加グループは保持します。カテゴリは、JSONに共通形式の categories（名前パスの配列の配列）がある場合だけ、その内容で置き換えます（パスを辿って同名・同親のカテゴリを再利用し、無い階層は自動作成して一番深いカテゴリへ割り当て、祖先除外の正規化を適用）。categories が無いJSONではカテゴリを変更しません。batch_id を渡すと、一括取り込み全体の設定変更ログが1件に集約されます。",
+    description: "avatar-profile v1.0 の書き出しJSON（＋任意で画像base64）からキャラクターを取り込みます。既存キャラの照合はプロファイルIDで行い、IDで見つからない場合はプロファイルの name と完全一致する既存キャラを更新対象とし、そのキャラのプロファイルIDを新しいIDへ付け替えます（取り込み元でIDが作り直されても重複登録されません）。更新時は設定を上書きし（画像は、image_url を渡さなくてもプロファイル内の代表画像URLから導出して取得を試み、取得できれば差し替え、取得できなければ既存の画像を保持します）、会話履歴・参加グループは保持します。カテゴリは、JSONに共通形式の categories（名前パスの配列の配列）がある場合だけ、その内容で置き換えます（パスを辿って同名・同親のカテゴリを再利用し、無い階層は自動作成して一番深いカテゴリへ割り当て、祖先除外の正規化を適用）。categories が無いJSONではカテゴリを変更しません。batch_id を渡すと、一括取り込み全体の設定変更ログが1件に集約されます。画像は URL取得（image_url 引数が無い場合はプロファイル内の代表画像URLから導出して取得を試みます）→ 明示の image_base64 → 代表画像の thumb_base64 の優先順位で取得し、取得できなかった場合は理由つきで失敗記録に残し、応答の image_failed=true で返します（既に画像があるキャラの更新失敗は記録せず image_failed=false）。応答には常に image_status（updated / unchanged / failed_kept_existing / failed）と image_reason（失敗時の理由コード、成功時は null）を含めます。",
     request: z.object({
       json: z.string().min(1).max(2_000_000),
       image_url: z.string().max(2000).optional(),
@@ -5427,7 +5579,7 @@ export const Actions = {
   // 読んで1件ずつ書く」手順はこの一括手順に置き換えた（importCharacter
   // 自体は互換のため残す）。
   importCharactersBulk: defineAction({
-    description: "アバター総合管理の exportAllProfiles の結果（プロファイルID・名前・更新日時・本体JSONの配列）を一括で受け取り、差分判定と取り込みをサーバ側でまとめて行います。既存キャラとの照合は importCharacter と同じ規則（プロファイルID優先、無ければ名前の完全一致で更新対象としIDを付け替え）。記録済みの source_updated_at とエントリの updated_at が一致するもの（および記録の方が新しいもの）はスキップし、新規・変更されたものだけを取り込みます（設定の上書き、画像はプロファイル内の参照からサーバ側で直接取得＋完全性チェック、壊れた画像は保存しない・既存の正常な画像は消さない、会話履歴・参加グループは保持、カテゴリはプロファイルの categories（名前パス）があればその内容で置き換え・無ければ変更しない、source_updated_at を記録）。応答には追加・更新・スキップ・失敗の件数と、項目ごとの結果を含みます。1件の失敗で全体は止めず、その項目だけ failed として理由を返します。",
+    description: "アバター総合管理の exportAllProfiles の結果（プロファイルID・名前・更新日時・本体JSONの配列）を一括で受け取り、差分判定と取り込みをサーバ側でまとめて行います。既存キャラとの照合は importCharacter と同じ規則（プロファイルID優先、無ければ名前の完全一致で更新対象としIDを付け替え）。記録済みの source_updated_at とエントリの updated_at が一致するもの（および記録の方が新しいもの）はスキップし、新規・変更されたものだけを取り込みます（設定の上書き、画像はプロファイル内の参照からサーバ側で直接取得＋完全性チェック、壊れた画像は保存しない・既存の正常な画像は消さない、会話履歴・参加グループは保持、カテゴリはプロファイルの categories（名前パス）があればその内容で置き換え・無ければ変更しない、source_updated_at を記録）。応答には追加・更新・スキップ・失敗の件数と、項目ごとの結果を含みます。1件の失敗で全体は止めず、その項目だけ failed として理由を返します。画像が取得できなかった項目は、理由つきで失敗記録に残し（既に画像があるキャラの更新失敗は除く）、応答に image_failed_count と image_failures（内訳）を含めます。応答の results には項目ごとに常に image_status（updated / unchanged / failed_kept_existing / failed）と image_reason（失敗時の理由コード、成功時は null）を含めます。entries の各要素は加工せずそのまま渡してください（代表画像の thumb_base64 を落とすと、アップロード画像の受け口が失われます）。",
     request: z.object({
       entries: z
         .array(
