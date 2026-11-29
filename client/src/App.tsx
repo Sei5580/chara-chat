@@ -880,11 +880,15 @@ function ImageEditSheet({
   characterId,
   characterName,
   currentImageUrl,
+  sourceImageUrl,
   onClose,
 }: {
   characterId: number;
   characterName: string;
   currentImageUrl: string | null;
+  // 保持JSONに残っている元の画像URL。無いキャラでは null で、
+  // 「元のURLから再取得」は表示しない。
+  sourceImageUrl: string | null;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -906,6 +910,27 @@ function ImageEditSheet({
       onClose();
     },
     onError: (e) => setError(errMsg(e, T.common.saveFailed)),
+  });
+
+  // 元のURLから再取得: サーバ側で取得した画像をデータURLとして読み込み、
+  // ファイル選択と同じ状態（トリミング対象）にする。保存は通常の画像変更と
+  // 同じ経路（doSave → updateCharacterImage）で、保持JSONの元のURLは
+  // サーバ側が変更しないため、再取得の元情報として残り続ける。
+  const refetch = useMutation({
+    mutationFn: async () => await api.refetchCharacterSourceImage({ character_id: characterId }),
+    onSuccess: (data) => {
+      const image = new Image();
+      image.onload = () => {
+        setImg(image);
+        setImgName(T.imageEdit.refetchedName);
+        setZoom(1);
+        setOffset({ x: 0, y: 0 });
+        setError("");
+      };
+      image.onerror = () => setError(T.imageEdit.loadImageFailed);
+      image.src = `data:${data.image_mime};base64,${data.image_base64}`;
+    },
+    onError: (e) => setError(errMsg(e, T.imageEdit.refetchFailed)),
   });
 
   const baseScale = img ? Math.max(CROP_VIEW / img.naturalWidth, CROP_VIEW / img.naturalHeight) : 1;
@@ -998,6 +1023,17 @@ function ImageEditSheet({
         >
           {img ? T.imageEdit.chooseAnother : T.imageEdit.chooseFile}
         </button>
+        {sourceImageUrl && (
+          <button
+            type="button"
+            disabled={refetch.isPending}
+            onClick={() => refetch.mutate()}
+            className="mt-2 w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
+            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
+          >
+            {refetch.isPending ? T.imageEdit.refetching : T.imageEdit.refetchFromUrl}
+          </button>
+        )}
         {imgName && <p className="mt-1 truncate text-xs" style={{ color: "var(--dim)" }}>{imgName}</p>}
 
         {img ? (
@@ -4209,6 +4245,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
           characterId={imageEditChar.id}
           characterName={imageEditChar.display_name}
           currentImageUrl={imageEditChar.image_url}
+          sourceImageUrl={imageEditChar.source_image_url}
           onClose={() => setImageEditChar(null)}
         />
       )}
