@@ -101,9 +101,9 @@ export const characters = sqliteTable("characters", {
   // （上限3回で停止し、利用者が発言すると0に戻る）。
   autoTopicEnabled: autoTopicEnabledCol(),
   autoTopicCount: autoTopicCountCol(),
-  // 関係ない話題の頻度（2026-11-29）: 「自動の設定」でチャットごとに保存する。
+  // 関係ない話題の頻度（2026-11-29）: 「自動設定」でチャットごとに保存する。
   autoTopicUnrelated: autoTopicUnrelatedCol(),
-  // リクエスト（2026-11-29）: 「自動の設定」でチャットごとに保存する自由文。
+  // リクエスト（2026-11-29）: 「自動設定」でチャットごとに保存する自由文。
   autoTopicRequest: autoTopicRequestCol(),
   // 自動レビュー（2026-11-27）: 旧・キャラごとの ON/OFF。2026-11-28 の
   // 起動方式変更で起動判定には使われなくなった（カラムのみ残置）。自動

@@ -1810,7 +1810,7 @@ const IMPORT_MESSAGE = [
 "2. 記録状態の取得: artifact.invoke_action で slug=kiyaratiyatuto の getImportStates({}) を1回だけ呼び、取り込み済みキャラの記録状態（各要素は source_profile_id・name・source_updated_at。source_updated_at が null のものは未記録＝変更ありとして扱う）を得る。",
 "3. 差分判定（仲介側）: 手順1の一覧の各プロファイルについて、次に当てはまるものを「変更あり」とする。(a) source_profile_id がその id と一致する記録が無い。(b) 記録はあるが、記録済み source_updated_at が null、または一覧の updated_at と異なる（文字列として一致しない）。(c) id の記録は無いが、name が既存キャラの name と完全一致する（取り込み元でIDが作り直された付け替えケース）。それ以外（id の記録があり updated_at が一致するもの）は「変更なし」とする。",
 "4. 変更が1件も無い場合: 全文は一切取得せず（exportAllProfiles を呼ばず）、手順6の結果報告へ進む。この場合の件数は 追加0件・更新0件・失敗0件・スキップ=手順1の全件数 とする。",
-"5. 変更がある場合だけ全文を取得して取り込む: (a) artifact.invoke_action で slug=abatazong-he-guan-li の exportAllProfiles({ids: 手順3で変更ありと判定した id の配列}) を1回だけ呼び、変更分の全文を得る。ids を省略して全件取得してはならない。(b) 応答の profiles 配列をそのまま、slug=kiyaratiyatuto の importCharactersBulk({entries: 手順5aの profiles 配列, batch_id: 末尾に示された batch_id の値}) へ1回だけ渡す。entries の各要素は exportAllProfiles のエントリを加工せずそのまま使うこと（id・name・updated_at・profile を欠かさない）。サーバ側でも差分判定を行い、変更なしのものはスキップし、新規・変更されたものだけを取り込む。画像もサーバ側が profile 内の画像参照（images の file/url 等）から直接取得し、完全性チェックを通ったものだけを保存する（壊れた画像は保存せず、既存の正常な画像は消さない）。会話履歴・カテゴリ・参加グループは保持される。",
+"5. 変更がある場合だけ全文を取得して取り込む: (a) artifact.invoke_action で slug=abatazong-he-guan-li の exportAllProfiles({ids: 手順3で変更ありと判定した id の配列}) を1回だけ呼び、変更分の全文を得る。ids を省略して全件取得してはならない。(b) 応答の profiles 配列をそのまま、slug=kiyaratiyatuto の importCharactersBulk({entries: 手順5aの profiles 配列, batch_id: 末尾に示された batch_id の値}) へ1回だけ渡す。entries の各要素は exportAllProfiles のエントリを加工せずそのまま使うこと（id・name・updated_at・profile を欠かさない）。サーバ側でも差分判定を行い、変更なしのものはスキップし、新規・変更されたものだけを取り込む。画像もサーバ側が profile 内の画像参照（images の file/url 等）から直接取得し、完全性チェックを通ったものだけを保存する（壊れた画像は保存せず、既存の正常な画像は消さない）。会話履歴・参加グループは保持され、カテゴリは profile 内の categories（名前パスの配列）に従って割り当て直される（categories が無いプロファイルではカテゴリは変更されない）。",
 "6. 結果報告（必須）: slug=kiyaratiyatuto の reportImportResult({ok, note}) を必ず呼んでから終了する。件数は次の合計で数える: 追加・更新・失敗は importCharactersBulk の応答（added・updated・failed）の件数、スキップは importCharactersBulk の skipped に手順3で変更なしと判定した件数を加えたもの（手順4の場合は 追加0・更新0・失敗0・スキップ=全件数）。note には追加・更新・スキップの件数を必ず含めること（例: 「追加 2件・更新 3件・スキップ 17件」）。failed が1件以上ある場合は、その名前と理由（results の reason）も note に含める。failed が0件なら ok=true、1件以上あれば ok=false とする。あわせて、手順1の全件数と、追加・更新・スキップ・失敗の内訳を短く報告する。",
 ].join("\n");
 
@@ -1921,7 +1921,7 @@ async function kickImport(ctx: Ctx, db: Db): Promise<boolean> {
 // 履歴がある会話では文脈に沿った議題を基本とし、約2割の確率であえて
 // 無関係な議題（文脈以外の出所）を出す。履歴が無い会話では文脈以外の
 // 全出所からランダムに選ぶ。
-// 関係ない話題の頻度（2026-11-29）: 「自動の設定」で会話ごとに
+// 関係ない話題の頻度（2026-11-29）: 「自動設定」で会話ごとに
 // none / sometimes / often / always を保存する（characters / groups の
 // auto_topic_unrelated、既定 sometimes）。getTopicContext が
 // unrelated_frequency として材料へ渡し、TOPIC_MESSAGE の手順2がそれに
@@ -3158,6 +3158,87 @@ async function replaceCharacterCategories(db: Db, characterId: number, categoryI
   }
 }
 
+// ------------------------------------------------------- カテゴリの共通JSON形式（名前パス）
+//
+// アバター管理ツールと共通のJSON形式: キャラのJSONに categories を追加し、
+// 値は「名前パスの配列の配列」とする（例: [["ゲーム","任天堂","マリオ"],
+// ["アニメ","涼宮ハルヒ"]]）。入れるのは直接付けた一番深いカテゴリだけ
+// で、カテゴリツリーの情報は別には渡さない。カテゴリIDはアプリ・利用者
+// ごとに異なるため交換の単位にせず、名前パスで識別する。形式識別子
+// （avatar-profile/1.0）は据え置きで、categories は追加フィールドとして扱う。
+
+/** カテゴリIDから、ルートからの名前パス（名前の配列）を組み立てる（出力用）。 */
+function categoryNamePath(rows: readonly CategoryRow[], id: number): string[] {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  const names: string[] = [];
+  const seen = new Set<number>();
+  let cur: CategoryRow | undefined = byId.get(id);
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    names.unshift(cur.name);
+    cur = cur.parentId != null ? byId.get(cur.parentId) : undefined;
+  }
+  return names;
+}
+
+/**
+ * 共通JSON形式の categories（名前パスの配列）を解決してキャラへ割り当てる。
+ * パスを先頭から辿り、同じ親の下に同名のカテゴリがあればそれを使い、
+ * 無ければ作成する（途中の階層も自動作成）。一番深いカテゴリへ割り当て、
+ * 祖先除外の正規化（pruneAncestorCategoryIds）を適用する。形が不正なパス
+ * （空の配列、文字列でない・空白だけの要素を含むもの）は無視する。
+ */
+async function applyCategoryPaths(db: Db, characterId: number, rawPaths: unknown[]): Promise<void> {
+  const paths: string[][] = [];
+  for (const p of rawPaths) {
+    if (!Array.isArray(p) || p.length === 0) continue;
+    const segs: string[] = [];
+    let ok = true;
+    for (const s of p) {
+      if (typeof s !== "string" || !s.trim()) {
+        ok = false;
+        break;
+      }
+      segs.push(s.trim());
+    }
+    if (ok) paths.push(segs);
+  }
+  const rows = await allCategoryRows(db);
+  const resolved: number[] = [];
+  for (const segs of paths) {
+    let parentId: number | null = null;
+    let leafId: number | null = null;
+    for (const name of segs) {
+      const found = rows.find((r) => r.name === name && (r.parentId ?? null) === parentId);
+      if (found) {
+        leafId = found.id;
+      } else {
+        const ins = await db.insert(schema.categories).values({ name, parentId }).returning({ id: schema.categories.id });
+        const newRow: CategoryRow = { id: ins[0]!.id, name, parentId, createdAt: new Date() };
+        rows.push(newRow);
+        leafId = newRow.id;
+      }
+      parentId = leafId;
+    }
+    if (leafId != null) resolved.push(leafId);
+  }
+  const pruned = pruneAncestorCategoryIds(rows, [...new Set(resolved)]);
+  await replaceCharacterCategories(db, characterId, pruned);
+}
+
+/**
+ * 取り込みJSONの categories をキャラへ反映する（共通JSON形式）。
+ * フィールド自体が無い場合は割り当てを変更しない。フィールドがある場合
+ * （空配列を含む）は、その内容で置き換える。配列でない値は不正として
+ * 変更しない（壊れた値で既存の割り当てを消さないため）。
+ */
+async function applyProfileCategories(db: Db, profile: Record<string, unknown>, characterId: number): Promise<void> {
+  if (!("categories" in profile)) return;
+  const raw = profile["categories"];
+  if (!Array.isArray(raw)) return;
+  await applyCategoryPaths(db, characterId, raw);
+}
+
 // ------------------------------------------------------- 未返信・未読・最終活動の共通計算
 //
 // 1対1／グループの対ヘルパーは、差分が「どのテーブルの行を、どの発言者条件で
@@ -3633,8 +3714,10 @@ function profileImageUrl(profile: Record<string, unknown>): string | undefined {
  * 別キャラとして重複登録されるのを防ぐ）。名前で見つけた場合は
  * source_profile_id を新しいIDへ付け替えるため、以後はIDで一致する。
  * 更新時は設定を上書きし、画像は渡された場合のみ差し替え、渡されなければ
- * 既存の画像を保持する。会話履歴・カテゴリ・参加グループはキャラ行に
- * 紐付くため、更新でも保持される。取り込み時点の元プロファイル更新日時
+ * 既存の画像を保持する。会話履歴・参加グループはキャラ行に紐付くため、
+ * 更新でも保持される。カテゴリはJSONの categories（名前パス）があれば
+ * その内容で置き換え、無ければ変更しない（applyProfileCategories）。
+ * 取り込み時点の元プロファイル更新日時
  * （JSON内の updated_at）は source_updated_at として記録される。
  *
  * opts.existing（冗長性レビュー B-3）: 一括取り込み（importCharactersBulk）は
@@ -3702,6 +3785,9 @@ async function importOneProfile(
       await replaceCharacterImage(ctx, db, row, imageBlobKey);
       row = { ...row, imageBlobKey };
     }
+    // カテゴリ（共通JSON形式）: JSONに categories があれば解決して割り当て
+    // 直す。無ければ既存の割り当てを変更しない。
+    await applyProfileCategories(db, profile, row.id);
     await logImportSettingsChange(db, opts.batchId, row.displayName);
     return {
       result: { id: existing.id, name: parts.name, display_name: row.displayName, is_new: false, has_image: !!row.imageBlobKey },
@@ -3710,6 +3796,8 @@ async function importOneProfile(
   }
   const displayName = await uniqueDisplayName(db, parts.name);
   const row = await insertCharacterFromParts(db, parts, opts.json, { displayName, imageBlobKey });
+  // カテゴリ（共通JSON形式）: 更新時と同じく、categories があれば割り当てる。
+  await applyProfileCategories(db, profile, row.id);
   await logImportSettingsChange(db, opts.batchId, displayName);
   return {
     result: { id: row.id, name: parts.name, display_name: displayName, is_new: true, has_image: !!imageBlobKey },
@@ -4152,7 +4240,7 @@ export const Actions = {
           request_status: z.string(),
           // 自動レビュー実行中かどうか（characters 側と同じ意味）。
           reviewing: z.boolean(),
-          // 「自動の設定」（自動投稿）が有効かどうか。一覧で有効なグループの
+          // 「自動設定」（自動投稿）が有効かどうか。一覧で有効なグループの
           // 行の枠色を変えて見分けるために使う（characters 側と同じ意味）。
           auto_topic_enabled: z.boolean(),
           // 自動投稿の残り回数（characters 側と同じ意味）。自動がオンでも
@@ -4448,9 +4536,9 @@ export const Actions = {
       draft: draftOut,
       // 自動議題（ローカル改善）: 自動投稿の設定と、議題の準備中かどうか。
       auto_topic_enabled: z.boolean(),
-      // 関係ない話題の頻度（2026-11-29）: 「自動の設定」の現在値。
+      // 関係ない話題の頻度（2026-11-29）: 「自動設定」の現在値。
       auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
-      // リクエスト（2026-11-29）: 「自動の設定」の自由文の現在値。
+      // リクエスト（2026-11-29）: 「自動設定」の自由文の現在値。
       auto_topic_request: z.string(),
       topic_pending: z.boolean(),
       // 自動レビュー（2026-11-27）: この会話で走った自動レビューの結果。
@@ -4721,7 +4809,7 @@ export const Actions = {
   }),
 
   exportCharactersData: defineAction({
-    description: "キャラ情報の出力用: 指定したキャラクター（複数可）について、このアプリ内に保持している設定JSON（取り込み時の元JSON、またはこのアプリで作成・編集した設定JSON）を character.json の中身として返します。元JSONを保持していないキャラクターは、保持している現在の設定から avatar-profile 形式に組み立てたJSONを返します。画像のバイト列は含みません（画像はクライアント側が表示用URLから取得して一緒に出力します）。",
+    description: "キャラ情報の出力用: 指定したキャラクター（複数可）について、このアプリ内に保持している設定JSON（取り込み時の元JSON、またはこのアプリで作成・編集した設定JSON）を character.json の中身として返します。元JSONを保持していないキャラクターは、保持している現在の設定から avatar-profile 形式に組み立てたJSONを返します。どちらの場合も、そのキャラの現在のカテゴリ割り当てを共通JSON形式の categories（名前パスの配列の配列、直接付けた一番深いカテゴリだけ）として含めます。画像のバイト列は含みません（画像はクライアント側が表示用URLから取得して一緒に出力します）。",
     request: z.object({
       character_ids: z.array(z.number().int().positive()).min(1).max(200),
     }),
@@ -4736,22 +4824,39 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = getDb(ctx);
+      // カテゴリ（共通JSON形式）: 現在の割り当てを名前パスで categories へ
+      // 入れるため、カテゴリ行と割り当てを先に読む。
+      const catRows = await allCategoryRows(db);
+      const catMap = await categoryIdsByCharacter(db);
       const items: { character_id: number; display_name: string; json: string }[] = [];
       for (const id of [...new Set(args.character_ids)]) {
         const c = await getCharacterOrThrow(db, id);
+        // 直接付けた一番深いカテゴリだけを、ルートからの名前パスで表す。
+        const paths = (catMap.get(c.id) ?? [])
+          .map((cid) => categoryNamePath(catRows, cid))
+          .filter((p) => p.length > 0);
         let json = "";
         const raw = (c.sourceJson ?? "").trim();
         if (raw) {
-          try {
-            json = JSON.stringify(JSON.parse(raw), null, 2);
-          } catch {
+          const parsed = parseJsonRecord(raw);
+          if (parsed) {
+            // 保持JSONに古い categories があっても、現在の割り当てで上書きする。
+            parsed["categories"] = paths;
+            json = JSON.stringify(parsed, null, 2);
+          } else {
             json = raw;
           }
         } else {
           // 保持JSONが無いキャラは、現在の設定から avatar-profile 形式の
           // JSONを組み立てて書き出す（このアプリで一から作成したキャラは
           // 保持JSONがあるため通常は上の経路で書き出される）。
-          json = buildExportProfileJson(c);
+          const built = parseJsonRecord(buildExportProfileJson(c));
+          if (built) {
+            built["categories"] = paths;
+            json = JSON.stringify(built, null, 2);
+          } else {
+            json = buildExportProfileJson(c);
+          }
         }
         items.push({ character_id: c.id, display_name: c.displayName, json });
       }
@@ -4942,7 +5047,7 @@ export const Actions = {
   }),
 
   importCharacter: defineAction({
-    description: "avatar-profile v1.0 の書き出しJSON（＋任意で画像base64）からキャラクターを取り込みます。既存キャラの照合はプロファイルIDで行い、IDで見つからない場合はプロファイルの name と完全一致する既存キャラを更新対象とし、そのキャラのプロファイルIDを新しいIDへ付け替えます（取り込み元でIDが作り直されても重複登録されません）。更新時は設定を上書きし（画像は渡された場合のみ差し替え、渡されなければ既存の画像を保持します）、会話履歴・カテゴリ・参加グループは保持します。batch_id を渡すと、一括取り込み全体の設定変更ログが1件に集約されます。",
+    description: "avatar-profile v1.0 の書き出しJSON（＋任意で画像base64）からキャラクターを取り込みます。既存キャラの照合はプロファイルIDで行い、IDで見つからない場合はプロファイルの name と完全一致する既存キャラを更新対象とし、そのキャラのプロファイルIDを新しいIDへ付け替えます（取り込み元でIDが作り直されても重複登録されません）。更新時は設定を上書きし（画像は渡された場合のみ差し替え、渡されなければ既存の画像を保持します）、会話履歴・参加グループは保持します。カテゴリは、JSONに共通形式の categories（名前パスの配列の配列）がある場合だけ、その内容で置き換えます（パスを辿って同名・同親のカテゴリを再利用し、無い階層は自動作成して一番深いカテゴリへ割り当て、祖先除外の正規化を適用）。categories が無いJSONではカテゴリを変更しません。batch_id を渡すと、一括取り込み全体の設定変更ログが1件に集約されます。",
     request: z.object({
       json: z.string().min(1).max(2_000_000),
       image_url: z.string().max(2000).optional(),
@@ -4974,7 +5079,7 @@ export const Actions = {
   // 読んで1件ずつ書く」手順はこの一括手順に置き換えた（importCharacter
   // 自体は互換のため残す）。
   importCharactersBulk: defineAction({
-    description: "アバター総合管理の exportAllProfiles の結果（プロファイルID・名前・更新日時・本体JSONの配列）を一括で受け取り、差分判定と取り込みをサーバ側でまとめて行います。既存キャラとの照合は importCharacter と同じ規則（プロファイルID優先、無ければ名前の完全一致で更新対象としIDを付け替え）。記録済みの source_updated_at とエントリの updated_at が一致するもの（および記録の方が新しいもの）はスキップし、新規・変更されたものだけを取り込みます（設定の上書き、画像はプロファイル内の参照からサーバ側で直接取得＋完全性チェック、壊れた画像は保存しない・既存の正常な画像は消さない、会話履歴・カテゴリ・参加グループは保持、source_updated_at を記録）。応答には追加・更新・スキップ・失敗の件数と、項目ごとの結果を含みます。1件の失敗で全体は止めず、その項目だけ failed として理由を返します。",
+    description: "アバター総合管理の exportAllProfiles の結果（プロファイルID・名前・更新日時・本体JSONの配列）を一括で受け取り、差分判定と取り込みをサーバ側でまとめて行います。既存キャラとの照合は importCharacter と同じ規則（プロファイルID優先、無ければ名前の完全一致で更新対象としIDを付け替え）。記録済みの source_updated_at とエントリの updated_at が一致するもの（および記録の方が新しいもの）はスキップし、新規・変更されたものだけを取り込みます（設定の上書き、画像はプロファイル内の参照からサーバ側で直接取得＋完全性チェック、壊れた画像は保存しない・既存の正常な画像は消さない、会話履歴・参加グループは保持、カテゴリはプロファイルの categories（名前パス）があればその内容で置き換え・無ければ変更しない、source_updated_at を記録）。応答には追加・更新・スキップ・失敗の件数と、項目ごとの結果を含みます。1件の失敗で全体は止めず、その項目だけ failed として理由を返します。",
     request: z.object({
       entries: z
         .array(
@@ -5322,7 +5427,7 @@ export const Actions = {
       draft: draftOut,
       // 自動議題（ローカル改善）: 自動投稿の設定と、議題の準備中かどうか。
       auto_topic_enabled: z.boolean(),
-      // 関係ない話題の頻度（2026-11-29）: 「自動の設定」の現在値。
+      // 関係ない話題の頻度（2026-11-29）: 「自動設定」の現在値。
       auto_topic_unrelated: z.enum(["none", "sometimes", "often", "always"]),
       auto_topic_request: z.string(),
       topic_pending: z.boolean(),
@@ -6160,11 +6265,11 @@ export const Actions = {
       reason: z.string(),
       auto: z.boolean(),
       target_name: z.string(),
-      // 関係ない話題の頻度（2026-11-29）: その会話の「自動の設定」の値。
+      // 関係ない話題の頻度（2026-11-29）: その会話の「自動設定」の値。
       // 仲介は TOPIC_MESSAGE の手順2でこれに従い、無関係な議題の回に
       // するかどうかを決める。ok=false の時は既定の "sometimes"。
       unrelated_frequency: z.enum(["none", "sometimes", "often", "always"]),
-      // リクエスト（2026-11-29）: その会話の「自動の設定」の自由文。
+      // リクエスト（2026-11-29）: その会話の「自動設定」の自由文。
       // スケジュール経由ではスケジュール側の値を返す。ok=false の時は空。
       auto_topic_request: z.string(),
       today: z.string(),
