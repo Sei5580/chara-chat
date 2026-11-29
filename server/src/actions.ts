@@ -804,7 +804,7 @@ function replyAiLabel(s: ReplyAiSettings): string {
 // ------------------------------------------------------- 全体ログ（設計書 v2.0 / D）
 
 // 全体ログの種別の値集合の正（スキーマの enum と同じ値）。型と検証（zod enum）はここを参照する。
-const APP_LOG_KINDS = ["user_send", "generation", "review", "settings", "auto"] as const;
+const APP_LOG_KINDS = ["user_send", "generation", "review", "settings", "auto", "import"] as const;
 type AppLogKind = (typeof APP_LOG_KINDS)[number];
 const APP_LOG_LIMIT = 100;
 
@@ -2807,51 +2807,124 @@ return resolved.addresses.some((a) => isBlockedResolvedAddress(a));
  * への取得を遮断する。リダイレクトも最大5ホップまで手動で追って各ホップで
  * 再判定する。
  */
+/** 画像取得の失敗理由コード。 */
+type ImageFetchReason =
+  | "challenge"
+  | "http_status"
+  | "timeout"
+  | "blocked_internal"
+  | "too_large"
+  | "invalid_image"
+  | "no_fetchable_url";
+
+type FetchImageResult =
+  | { ok: true; bytes: Uint8Array; mime: string }
+  | { ok: false; reason: ImageFetchReason; detail: string };
+
+function isTimeoutError(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const name = (e as { name?: unknown }).name;
+  if (name === "TimeoutError" || name === "AbortError") return true;
+  const msg = e instanceof Error ? e.message : String(e);
+  return /timeout|timed out/i.test(msg);
+}
+
+/**
+ * fetchImageBytes の理由コードつき版。取得の安全策
+ * （内部アドレス遮断・リダイレクト再検証・25秒・6MB・MIME検証）は従来の
+ * fetchImageBytes と同一で、失敗時に理由と詳細を返す点だけが異なる。
+ */
+async function fetchImageBytesDetailed(ctx: Ctx, url: string): Promise<FetchImageResult> {
+  let current: URL;
+  try {
+    current = new URL(url);
+  } catch {
+    return { ok: false, reason: "invalid_image", detail: `URLとして読み取れませんでした: ${url}` };
+  }
+  try {
+    let res: Response | null = null;
+    for (let hop = 0; hop <= 5; hop++) {
+      if (current.protocol !== "http:" && current.protocol !== "https:") {
+        return { ok: false, reason: "blocked_internal", detail: `対応していないプロトコルです: ${current.protocol}` };
+      }
+      if (await isBlockedImageTarget(ctx, current.hostname)) {
+        return { ok: false, reason: "blocked_internal", detail: `取得先が内部アドレスのため遮断しました: ${current.hostname}` };
+      }
+      try {
+        res = await fetch(current, {
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36",
+            Accept: "image/*",
+          },
+          signal: AbortSignal.timeout(25_000),
+          redirect: "manual",
+        });
+      } catch (e) {
+        if (isTimeoutError(e)) {
+          return { ok: false, reason: "timeout", detail: `取得が25秒以内に終わりませんでした: ${current.toString()}` };
+        }
+        return { ok: false, reason: "http_status", detail: `取得に失敗しました: ${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        if (!location) {
+          return { ok: false, reason: "http_status", detail: `リダイレクト先が示されませんでした (HTTP ${res.status})` };
+        }
+        try {
+          current = new URL(location, current);
+        } catch {
+          return { ok: false, reason: "http_status", detail: `リダイレクト先のURLが不正でした: ${location}` };
+        }
+        res = null;
+        continue;
+      }
+      break;
+    }
+    if (!res) return { ok: false, reason: "http_status", detail: "応答がありませんでした" };
+    if (!res.ok) {
+      let bodyHint = "";
+      try {
+        bodyHint = (await res.text()).slice(0, 300).replace(/\s+/g, " ").trim();
+      } catch {
+        /* ignore */
+      }
+      const server = res.headers.get("server") ?? "";
+      const challenge =
+        /challenge|turnstile|captcha|just a moment/i.test(bodyHint) || /cloudflare/i.test(server);
+      return {
+        ok: false,
+        // HTTP ステータスが 400 以上の場合は、本文や Server ヘッダーに
+        // challenge らしい語が含まれていても http_status を優先する
+        // （通常のエラー応答を bot 判定ページと誤分類しないため）。
+        reason: res.status >= 400 ? "http_status" : challenge ? "challenge" : "http_status",
+        detail: `HTTP ${res.status} ${res.statusText}${bodyHint ? `: ${bodyHint}` : ""}`,
+      };
+    }
+    const declared = Number(res.headers.get("content-length") || "0");
+    if (declared > IMAGE_FETCH_MAX_BYTES) {
+      return { ok: false, reason: "too_large", detail: `画像サイズが上限を超えています (Content-Length: ${declared})` };
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!bytes.length) return { ok: false, reason: "invalid_image", detail: "空の応答でした" };
+    if (bytes.length > IMAGE_FETCH_MAX_BYTES) {
+      return { ok: false, reason: "too_large", detail: `画像サイズが上限を超えています (${bytes.length} bytes)` };
+    }
+    const mime = validImageMime(bytes);
+    if (!mime) {
+      return { ok: false, reason: "invalid_image", detail: "画像として検証できませんでした（形式不明、または途中で切れています）" };
+    }
+    return { ok: true, bytes, mime };
+  } catch (e) {
+    if (isTimeoutError(e)) {
+      return { ok: false, reason: "timeout", detail: `取得がタイムアウトしました: ${url}` };
+    }
+    return { ok: false, reason: "http_status", detail: `取得に失敗しました: ${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
 async function fetchImageBytes(ctx: Ctx, url: string): Promise<{ bytes: Uint8Array; mime: string } | null> {
-try {
-let current: URL;
-try {
-current = new URL(url);
-} catch {
-return null;
-}
-let res: Response | null = null;
-for (let hop = 0; hop <= 5; hop++) {
-if (current.protocol !== "http:" && current.protocol !== "https:") return null;
-if (await isBlockedImageTarget(ctx, current.hostname)) return null;
-res = await fetch(current, {
-headers: {
-"User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36",
-Accept: "image/*",
-},
-signal: AbortSignal.timeout(25_000),
-redirect: "manual",
-});
-if (res.status >= 300 && res.status < 400) {
-const location = res.headers.get("location");
-if (!location) return null;
-try {
-current = new URL(location, current);
-} catch {
-return null;
-}
-res = null;
-continue;
-}
-break;
-}
-if (!res) return null;
-if (!res.ok) return null;
-const declared = Number(res.headers.get("content-length") || "0");
-if (declared > IMAGE_FETCH_MAX_BYTES) return null;
-const bytes = new Uint8Array(await res.arrayBuffer());
-if (!bytes.length || bytes.length > IMAGE_FETCH_MAX_BYTES) return null;
-const mime = validImageMime(bytes);
-if (!mime) return null;
-return { bytes, mime };
-} catch {
-return null;
-}
+  const r = await fetchImageBytesDetailed(ctx, url);
+  return r.ok ? { bytes: r.bytes, mime: r.mime } : null;
 }
 
 // ------------------------------------------------------- output checks / split
@@ -3784,6 +3857,106 @@ async function replaceCharacterImage(ctx: Ctx, db: Db, c: CharacterRow, newKey: 
       /* ignore */
     }
   }
+}
+
+// ------------------------------------------------------- 画像取得の失敗記録
+//
+// 記録は image_fetch_failures テーブルへ1キャラ1件で保持する。取り込みの
+// 部品（saveCharacterImageBlob / insertCharacterFromParts /
+// replaceCharacterImage / importOneProfile）が失敗時に書き込み、画像の
+// 差し替えが成功した時点で解消される。
+
+type ImageFetchFailureInfo = {
+  reason: ImageFetchReason;
+  url: string;
+  detail: string;
+  sourceProfileId?: string | null;
+};
+
+/** そのキャラの未解消の失敗記録を解消する（記録が無ければ何もしない）。 */
+async function clearImageFetchFailure(db: Db, characterId: number) {
+  await db.delete(schema.imageFetchFailures).where(eq(schema.imageFetchFailures.characterId, characterId));
+}
+
+/**
+ * 画像取得の失敗を記録する。既定では image_fetch_failures へ character_id で
+ * upsert する（新しい試行で上書きし、stage2_notes は保持する）。
+ * opts.logOnly=true の場合はテーブルへ記録せず、全体ログ（kind="import"）へ
+ * だけ残す（既に画像があるキャラの更新失敗用）。
+ */
+async function recordImageFetchFailure(
+  db: Db,
+  characterId: number,
+  info: ImageFetchFailureInfo,
+  opts?: { logOnly?: boolean },
+) {
+  if (opts?.logOnly) {
+    await addAppLog(
+      db,
+      "import",
+      "画像を取得できませんでした（既存の画像を保持）",
+      `理由: ${info.reason}\nURL: ${info.url || "（なし）"}\n詳細: ${info.detail}\n既存の画像があるため、そのまま保持して取り込みを続行しています。既に画像が付いているため、失敗は image_fetch_failures には記録していません。`,
+      "character",
+      characterId,
+    );
+    return;
+  }
+  const now = new Date();
+  const existingRows = await db
+    .select({ id: schema.imageFetchFailures.id })
+    .from(schema.imageFetchFailures)
+    .where(eq(schema.imageFetchFailures.characterId, characterId));
+  if (existingRows.length) {
+    await db
+      .update(schema.imageFetchFailures)
+      .set({
+        sourceProfileId: info.sourceProfileId ?? null,
+        url: info.url,
+        reason: info.reason,
+        detail: info.detail,
+        updatedAt: now,
+      })
+      .where(eq(schema.imageFetchFailures.characterId, characterId));
+  } else {
+    await db.insert(schema.imageFetchFailures).values({
+      characterId,
+      sourceProfileId: info.sourceProfileId ?? null,
+      url: info.url,
+      reason: info.reason,
+      detail: info.detail,
+      stage2Notes: "",
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+  await addAppLog(
+    db,
+    "import",
+    "画像を取得できませんでした",
+    `理由: ${info.reason}\nURL: ${info.url || "（なし）"}\n詳細: ${info.detail}`,
+    "character",
+    characterId,
+  );
+}
+
+type ImageFetchFailureRow = typeof schema.imageFetchFailures.$inferSelect;
+
+function imageFetchFailureOut(r: ImageFetchFailureRow) {
+  return {
+    character_id: r.characterId,
+    source_profile_id: r.sourceProfileId,
+    reason: r.reason,
+    url: r.url,
+    detail: r.detail,
+    stage2_notes: r.stage2Notes,
+    created_at: r.createdAt.toISOString(),
+    updated_at: r.updatedAt.toISOString(),
+  };
+}
+
+/** 未解消の失敗記録を新しい順に返す。 */
+async function listImageFetchFailures(db: Db): Promise<ImageFetchFailureRow[]> {
+  return db.select().from(schema.imageFetchFailures).orderBy(desc(schema.imageFetchFailures.updatedAt));
 }
 
 /** プロフィール変換結果（parts）からキャラ行を新規作成し、作成した行を返す。 */
@@ -5442,17 +5615,81 @@ export const Actions = {
   }),
 
   getImportStatus: defineAction({
-    description: "一括取り込みの状態を返します（idle / running / done / failed、開始・終了時刻、追加・更新・スキップ件数などを含む報告文）。running のまま20分を超えた場合は時間切れとして failed に確定させて返します。",
+    description: "一括取り込みの状態を返します（idle / running / done / failed、開始・終了時刻、追加・更新・スキップ件数などを含む報告文）。running のまま20分を超えた場合は時間切れとして failed に確定させて返します。あわせて、未解消の画像取得失敗記録（image_failures）も返します。",
     request: z.object({}),
     response: z.object({
       state: z.enum(["idle", "running", "done", "failed"]),
       started_at: z.string().nullable(),
       finished_at: z.string().nullable(),
       note: z.string(),
+      image_failures: z.array(
+        z.object({
+          character_id: z.number(),
+          source_profile_id: z.string().nullable(),
+          reason: z.string(),
+          url: z.string(),
+          detail: z.string(),
+          stage2_notes: z.string(),
+          created_at: z.string(),
+          updated_at: z.string(),
+        }),
+      ),
     }),
     async handler(ctx) {
       const db = getDb(ctx);
-      return readImportStatus(db);
+      const status = await readImportStatus(db);
+      const failures = await listImageFetchFailures(db);
+      return { ...status, image_failures: failures.map(imageFetchFailureOut) };
+    },
+  }),
+
+  getImageFetchFailures: defineAction({
+    description: "画像取得の失敗記録のうち、まだ解消されていないものを返します（character_id・reason・url・detail・stage2_notes つき）。仲介が二段目（実ブラウザ等で取得できた画像を updateCharacterImage で付け直す処理）を行う起点です。付け直しが成功すると記録は自動で解消されます。",
+    request: z.object({}),
+    response: z.object({
+      failures: z.array(
+        z.object({
+          character_id: z.number(),
+          source_profile_id: z.string().nullable(),
+          reason: z.string(),
+          url: z.string(),
+          detail: z.string(),
+          stage2_notes: z.string(),
+          created_at: z.string(),
+          updated_at: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx) {
+      const db = getDb(ctx);
+      const failures = await listImageFetchFailures(db);
+      return { failures: failures.map(imageFetchFailureOut) };
+    },
+  }),
+
+  reportImageFetchFailure: defineAction({
+    description: "画像取得の失敗記録へ、二段目の処理メモを追記します（既存の stage2_notes の末尾へ改行して追加）。対象キャラの記録が無い場合は何もしません。",
+    request: z.object({
+      character_id: z.number().int().positive(),
+      note: z.string().trim().min(1).max(2000),
+    }),
+    response: okResponse,
+    async handler(ctx, args): Promise<z.infer<typeof okResponse>> {
+      const db = getDb(ctx);
+      const rows = await db
+        .select()
+        .from(schema.imageFetchFailures)
+        .where(eq(schema.imageFetchFailures.characterId, args.character_id));
+      const row = rows[0];
+      if (row) {
+        const notes = row.stage2Notes ? `${row.stage2Notes}\n${args.note}` : args.note;
+        await db
+          .update(schema.imageFetchFailures)
+          .set({ stage2Notes: notes, updatedAt: new Date() })
+          .where(eq(schema.imageFetchFailures.id, row.id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 

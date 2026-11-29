@@ -642,6 +642,7 @@ export const TEXTS = {
       review: "レビュー",
       settings: "設定変更",
       auto: "自動生成",
+      import: "取り込み",
     } as Record<string, string>,
     bodyLoadFailed: "本文の読み込みに失敗しました。",
     bodyEmpty: "（本文なし）",
