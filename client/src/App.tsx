@@ -3910,9 +3910,11 @@ function HomeView({ go }: { go: (v: View) => void }) {
                         </span>
                       ) : null}
                     </span>
-                    <span className="block truncate text-xs" style={{ color: "var(--dim)" }}>
-                      {g.status === "dissolved" ? T.home.groupDissolved : g.member_names.join("・")}
-                    </span>
+                    {g.status === "dissolved" && (
+                      <span className="block truncate text-xs" style={{ color: "var(--dim)" }}>
+                        {T.home.groupDissolved}
+                      </span>
+                    )}
                     {g.last_message_preview !== "" && (
                       <span className="block truncate text-sm" style={{ color: "var(--dim)" }}>
                         {g.last_message_speaker !== "" ? `${g.last_message_speaker}：${g.last_message_preview}` : g.last_message_preview}
