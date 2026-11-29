@@ -458,6 +458,9 @@ export const TEXTS = {
     sortAdded: "追加順",
     sortGojuon: "五十音順",
     sortRecent: "最近使用した順",
+    sortDirLabel: "並び順の向き",
+    sortAsc: "昇順",
+    sortDesc: "降順",
     compactToggle: (on: boolean) => (on ? "簡易表示 ON" : "簡易表示"),
     openChatAria: (name: string, unread: number) =>
       `${name}とのチャットを開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,

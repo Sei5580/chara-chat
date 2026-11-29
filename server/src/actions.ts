@@ -4108,6 +4108,7 @@ export const Actions = {
     request: z.object({}),
     response: z.object({
       char_sort: z.enum(["added", "gojuon", "recent"]),
+      char_sort_dir: z.enum(["asc", "desc"]),
       char_compact: z.boolean(),
       categories: z.array(z.object({ id: z.number(), name: z.string(), parent_id: z.number().nullable() })),
       characters: z.array(characterOut),
@@ -4203,6 +4204,7 @@ export const Actions = {
       const categoryRows = await db.select().from(schema.categories).orderBy(asc(schema.categories.id));
       return {
         char_sort: savedSort,
+        char_sort_dir: ((await getMeta(db, "pref_char_sort_dir")) === "desc" ? "desc" : "asc") as "asc" | "desc",
         char_compact: (await getMeta(db, "pref_char_compact")) === "1",
         categories: categoryRows.map((c) => ({ id: c.id, name: c.name, parent_id: c.parentId ?? null })),
         characters: charList,
@@ -4212,15 +4214,17 @@ export const Actions = {
   }),
 
   saveListPrefs: defineAction({
-    description: "キャラ一覧の並び替え・簡易表示の選択をサーバ側に保存し、次回開いた時も保持します。",
+    description: "キャラ一覧の並び替え（種類と昇順／降順）・簡易表示の選択をサーバ側に保存し、次回開いた時も保持します。",
     request: z.object({
       char_sort: z.enum(["added", "gojuon", "recent"]),
+      char_sort_dir: z.enum(["asc", "desc"]),
       char_compact: z.boolean(),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = getDb(ctx);
       await setMeta(db, "pref_char_sort", args.char_sort);
+      await setMeta(db, "pref_char_sort_dir", args.char_sort_dir);
       await setMeta(db, "pref_char_compact", args.char_compact ? "1" : "0");
       return { ok: true };
     },

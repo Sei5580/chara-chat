@@ -2880,6 +2880,8 @@ function ReviewHistorySheet({ characterId, characterName, onClose }: { character
 // ------------------------------------------------------------------ home
 
 type CharSort = "added" | "gojuon" | "recent";
+// 並び順の向き: "asc" = 選んだ並び替えの通常順、"desc" = その逆順。
+type CharSortDir = "asc" | "desc";
 
 // 並び替え・簡易表示の選択の保持は「サーバ保存値（meta）＋セッション内
 // （モジュールスコープ）ストア」に一本化した（冗長性レビュー B-7: 以前は
@@ -2891,6 +2893,7 @@ type CharSort = "added" | "gojuon" | "recent";
 // 表示するために残す（設計書 v1.8 / 4.8章）。永続化の正はサーバ値で、
 // 一覧データ取得後に（この画面で変更していなければ）反映される。
 let sessionSort: CharSort | null = null;
+let sessionSortDir: CharSortDir | null = null;
 let sessionCompact: boolean | null = null;
 
 // グループ一覧のページ位置（10件/ページ、設計書 v2.0 / A）。画面遷移で失われないようセッション内に保持する。
@@ -2900,9 +2903,10 @@ let sessionGroupPage = 0;
 // 画面遷移で失われないようセッション内に保持する。
 let sessionHomeTab: "personal" | "group" = "personal";
 
-/** 選択中の並び替えでキャラ配列を並べ替える（一覧とグループ作成で共用）。 */
-function sortCharactersBy(list: CharacterItem[], sort: CharSort): CharacterItem[] {
-  return [...list].sort((a, b) => {
+/** 選択中の並び替えでキャラ配列を並べ替える（一覧とグループ作成で共用）。
+ * dir が "desc" の時は、選んだ並び替えの結果をそのまま逆順にする。 */
+function sortCharactersBy(list: CharacterItem[], sort: CharSort, dir: CharSortDir = "asc"): CharacterItem[] {
+  const sorted = [...list].sort((a, b) => {
     if (sort === "gojuon") {
       const byName = a.display_name.localeCompare(b.display_name, "ja");
       return byName !== 0 ? byName : a.id - b.id;
@@ -2919,6 +2923,7 @@ function sortCharactersBy(list: CharacterItem[], sort: CharSort): CharacterItem[
     }
     return a.id - b.id; // 追加順（サーバも id 昇順で返す）
   });
+  return dir === "desc" ? sorted.reverse() : sorted;
 }
 
 /** グループ一覧の各行から開く小さなメニュー（ローカル改善: 上流リポジトリには無い）。
@@ -3125,7 +3130,7 @@ function CharacterCheckList({
  * 一覧の並びは個人チャット一覧で現在設定されている並び方（sort）に一致させ、
  * 他のキャラ選択画面と同じカテゴリ絞り込みも持つ。絞り込みで隠れたキャラの
  * 選択状態は保持する（selected は表示対象とは独立に保持される）。 */
-function CharacterExportSheet({ characters, categories, sort, onClose }: { characters: CharacterItem[]; categories: CategoryItem[]; sort: CharSort; onClose: () => void }) {
+function CharacterExportSheet({ characters, categories, sort, sortDir, onClose }: { characters: CharacterItem[]; categories: CategoryItem[]; sort: CharSort; sortDir: CharSortDir; onClose: () => void }) {
   const [selected, setSelected] = useState<number[]>([]);
   const [includeImages, setIncludeImages] = useState(false);
   const [error, setError] = useState("");
@@ -3138,6 +3143,7 @@ function CharacterExportSheet({ characters, categories, sort, onClose }: { chara
   const visibleCharacters = sortCharactersBy(
     characters.filter((c) => charMatchesFilter(c, categories, catFilter)),
     sort,
+    sortDir,
   );
   const toggle = (id: number) =>
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -3345,6 +3351,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
   // カテゴリ絞り込み・並び替えと併用する（displayedCharacters の算出で重ねる）。
   const [searchQuery, setSearchQuery] = useState("");
   const [sort, setSort] = useState<CharSort>(() => sessionSort ?? "added");
+  const [sortDir, setSortDir] = useState<CharSortDir>(() => sessionSortDir ?? "asc");
   const [compact, setCompact] = useState<boolean>(() => sessionCompact ?? false);
   // 一覧上部のタブ: 個人（キャラとの1対1）/ グループ。選んだ方のチャットだけ表示する。
   const [homeTab, setHomeTab] = useState<"personal" | "group">(sessionHomeTab);
@@ -3381,19 +3388,23 @@ function HomeView({ go }: { go: (v: View) => void }) {
   // 変更時はセッション内ストアと一覧キャッシュにも即時反映し、チャット画面へ
   // 遷移して戻った時も手動更新なしで選択中の並び順で表示されるようにする
   // （設計書 v1.8 / 4.8章）。
-  const prefsTouchedRef = useRef(sessionSort !== null || sessionCompact !== null);
+  const prefsTouchedRef = useRef(sessionSort !== null || sessionSortDir !== null || sessionCompact !== null);
   const savePrefs = useMutation({
-    mutationFn: async (p: { char_sort: CharSort; char_compact: boolean }) => await api.saveListPrefs(p),
+    mutationFn: async (p: { char_sort: CharSort; char_sort_dir: CharSortDir; char_compact: boolean }) =>
+      await api.saveListPrefs(p),
   });
   const serverSort = home.data?.char_sort;
+  const serverSortDir = home.data?.char_sort_dir;
   const serverCompact = home.data?.char_compact;
   useEffect(() => {
-    if (prefsTouchedRef.current || serverSort === undefined || serverCompact === undefined) return;
+    if (prefsTouchedRef.current || serverSort === undefined || serverSortDir === undefined || serverCompact === undefined) return;
     sessionSort = serverSort;
+    sessionSortDir = serverSortDir;
     sessionCompact = serverCompact;
     setSort(serverSort);
+    setSortDir(serverSortDir);
     setCompact(serverCompact);
-  }, [serverSort, serverCompact]);
+  }, [serverSort, serverSortDir, serverCompact]);
 
   const changeSort = (v: CharSort) => {
     prefsTouchedRef.current = true;
@@ -3401,14 +3412,21 @@ function HomeView({ go }: { go: (v: View) => void }) {
     setSort(v);
     // 一覧キャッシュにも即時反映する（戻ってきた時に古い値で上書きされないように）。
     queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort: v } : old));
-    savePrefs.mutate({ char_sort: v, char_compact: compact });
+    savePrefs.mutate({ char_sort: v, char_sort_dir: sortDir, char_compact: compact });
+  };
+  const changeSortDir = (v: CharSortDir) => {
+    prefsTouchedRef.current = true;
+    sessionSortDir = v;
+    setSortDir(v);
+    queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_sort_dir: v } : old));
+    savePrefs.mutate({ char_sort: sort, char_sort_dir: v, char_compact: compact });
   };
   const changeCompact = (v: boolean) => {
     prefsTouchedRef.current = true;
     sessionCompact = v;
     setCompact(v);
     queryClient.setQueryData<Home>(["home"], (old) => (old ? { ...old, char_compact: v } : old));
-    savePrefs.mutate({ char_sort: sort, char_compact: v });
+    savePrefs.mutate({ char_sort: sort, char_sort_dir: sortDir, char_compact: v });
   };
 
   // 会話を開く時は、一覧キャッシュの未読をその場で0にしてから遷移する。
@@ -3519,6 +3537,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
         (searchNeedle === "" || normalizeKanaForSearch(c.display_name).includes(searchNeedle)),
     ),
     sort,
+    sortDir,
   );
 
   // 「今すぐランダム作成」の実行（ローカル改善#7改訂）。キャラが3人未満なら
@@ -3691,6 +3710,17 @@ function HomeView({ go }: { go: (v: View) => void }) {
               <option value="added">{T.home.sortAdded}</option>
               <option value="gojuon">{T.home.sortGojuon}</option>
               <option value="recent">{T.home.sortRecent}</option>
+            </select>
+            <label className="sr-only" htmlFor="char-sort-dir">{T.home.sortDirLabel}</label>
+            <select
+              id="char-sort-dir"
+              value={sortDir}
+              onChange={(e) => changeSortDir(e.target.value as CharSortDir)}
+              className="rounded-full px-3 py-1.5 text-sm font-bold"
+              style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+            >
+              <option value="asc">{T.home.sortAsc}</option>
+              <option value="desc">{T.home.sortDesc}</option>
             </select>
             <button
               type="button"
@@ -4050,7 +4080,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
         />
       )}
       {showCharExport && (
-        <CharacterExportSheet characters={characters} categories={categories} sort={sort} onClose={() => setShowCharExport(false)} />
+        <CharacterExportSheet characters={characters} categories={categories} sort={sort} sortDir={sortDir} onClose={() => setShowCharExport(false)} />
       )}
       {showCreateGroup && (
         <CreateGroupSheet characters={characters} categories={categories} onClose={() => setShowCreateGroup(false)} go={openView} />
