@@ -275,6 +275,26 @@ function UnrepliedBadge({ count, status }: { count: number; status: string }) {
   );
 }
 
+/**
+ * 「自動：N」バッジ（一覧の個人行／カード・グループ行で共用）。
+ * 自動投稿が有効で、残り回数（上限3回から連続自動投稿回数を引いた数）が
+ * 1回以上ある時だけ表示する。残りが0になったら自動がオンでも表示しない
+ * （行の枠色も通常に戻る。枠色側の判定は autoFrameActive を使う）。
+ */
+function AutoRemainingBadge({ enabled, remaining }: { enabled: boolean; remaining: number }) {
+  if (!enabled || remaining <= 0) return null;
+  return (
+    <span className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold" style={{ background: "var(--info-soft)", color: "var(--info)" }}>
+      {T.home.autoOnBadge(remaining)}
+    </span>
+  );
+}
+
+/** 一覧の行に「自動」の枠色を付けるかどうか（バッジの表示条件と同一）。 */
+function autoFrameActive(enabled: boolean, remaining: number): boolean {
+  return enabled && remaining > 0;
+}
+
 function RequestBanner({ request, isGroup }: { request: RequestInfo; isGroup?: boolean }) {
   const now = useNow(request.status === "pending" || request.status === "processing" || request.reviewing);
   const elapsed = request.requested_at
@@ -3554,7 +3574,19 @@ function HomeView({ go }: { go: (v: View) => void }) {
 
   // キャラ1件の描画（簡易表示の行／カード表示）。
   const renderCharRow = (c: CharacterItem, showChip: boolean = true) => (
-    <div key={c.id} className="relative flex items-center gap-3 rounded-2xl px-3 py-2" style={{ background: "var(--surface)" }}>
+    <div
+      key={c.id}
+      className="relative flex items-center gap-3 rounded-2xl px-3 py-2"
+      style={{
+        background: "var(--surface)",
+        // グループ一覧と同じく、自動が有効で残り回数が残っている間だけ
+        // 明るい青の枠を付ける。残り0では通常表示に戻る（透明な枠で幅を
+        // そろえ、枠の有無でレイアウトがずれないようにする）。
+        border: autoFrameActive(c.auto_topic_enabled, c.auto_topic_remaining)
+          ? "2px solid var(--auto-frame)"
+          : "2px solid transparent",
+      }}
+    >
       <button
         type="button"
         onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
@@ -3566,7 +3598,10 @@ function HomeView({ go }: { go: (v: View) => void }) {
           <UnreadBadge count={c.unread_count} size="sm" />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+            <AutoRemainingBadge enabled={c.auto_topic_enabled} remaining={c.auto_topic_remaining} />
+          </span>
           {c.last_message_preview !== "" && (
             <span className="truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
           )}
@@ -3588,7 +3623,17 @@ function HomeView({ go }: { go: (v: View) => void }) {
   );
 
   const renderCharCard = (c: CharacterItem, showChip: boolean = true) => (
-    <div key={c.id} className="relative rounded-3xl p-4" style={{ background: "var(--surface)" }}>
+    <div
+      key={c.id}
+      className="relative rounded-3xl p-4"
+      style={{
+        background: "var(--surface)",
+        // 簡易表示の行と同じく、自動の残り回数が残っている間だけ枠を付ける。
+        border: autoFrameActive(c.auto_topic_enabled, c.auto_topic_remaining)
+          ? "2px solid var(--auto-frame)"
+          : "2px solid transparent",
+      }}
+    >
       <button
         type="button"
         onClick={() => openView({ kind: "chat", characterId: c.id, unreadFromSeq: c.first_unread_seq })}
@@ -3599,7 +3644,10 @@ function HomeView({ go }: { go: (v: View) => void }) {
           <Avatar imageUrl={c.image_url} name={c.display_name} themeColor={c.theme_color} size={72} />
           <UnreadBadge count={c.unread_count} size="lg" />
         </span>
-        <span className="font-display w-full truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+        <span className="flex w-full min-w-0 items-center justify-center gap-2">
+          <span className="font-display truncate text-base font-bold" style={{ color: "var(--text)" }}>{c.display_name}</span>
+          <AutoRemainingBadge enabled={c.auto_topic_enabled} remaining={c.auto_topic_remaining} />
+        </span>
         {c.last_message_preview !== "" && (
           <span className="w-full truncate text-xs" style={{ color: "var(--dim)" }}>{c.last_message_preview}</span>
         )}
@@ -3866,13 +3914,16 @@ function HomeView({ go }: { go: (v: View) => void }) {
                 className="relative flex w-full items-center gap-2 rounded-3xl p-4"
                 style={{
                   background: "var(--surface)",
-                  // 「自動の設定」が有効なグループ、またはそのグループを対象に
-                  // するスケジュールが1個以上あるグループは、枠色を少し変えて
-                  // 一覧から分かるようにする。自動は明るい青、スケジュールは
-                  // それより暗い青で、両方ある時は自動の色を優先する。どちらも
-                  // 無いグループは従来通り枠なし（透明な枠で幅だけそろえ、
+                  // 「自動の設定」が有効で自動投稿の残り回数が残っている
+                  // グループ、またはそのグループを対象にするスケジュールが
+                  // 1個以上あるグループは、枠色を少し変えて一覧から分かる
+                  // ようにする。自動は明るい青、スケジュールはそれより暗い
+                  // 青で、両方ある時は自動の色を優先する。自動が有効でも
+                  // 残り回数が0になったら自動の枠色は付けず、通常表示に
+                  // 戻る（スケジュールの枠色はそのまま効く）。どちらも無い
+                  // グループは従来通り枠なし（透明な枠で幅だけそろえ、
                   // 有効な行とレイアウトがずれないようにする）。
-                  border: g.auto_topic_enabled
+                  border: autoFrameActive(g.auto_topic_enabled, g.auto_topic_remaining)
                     ? "2px solid var(--auto-frame)"
                     : g.scheduled
                       ? "2px solid var(--schedule-frame)"
@@ -3893,14 +3944,7 @@ function HomeView({ go }: { go: (v: View) => void }) {
                   <span className="min-w-0 flex-1">
                     <span className="flex min-w-0 items-center gap-2">
                       <span className="font-display block truncate font-bold" style={{ color: "var(--text)" }}>{g.name}</span>
-                      {g.auto_topic_enabled ? (
-                        <span
-                          className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold"
-                          style={{ background: "var(--info-soft)", color: "var(--info)" }}
-                        >
-                          {T.home.autoOnBadge}
-                        </span>
-                      ) : null}
+                      <AutoRemainingBadge enabled={g.auto_topic_enabled} remaining={g.auto_topic_remaining} />
                       {g.scheduled ? (
                         <span
                           className="shrink-0 rounded-full px-2 py-0.5 text-xs font-bold"

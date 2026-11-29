@@ -3070,6 +3070,10 @@ last_activity_at: z.string().nullable(),
 last_message_preview: z.string(),
 // 自動議題の自動投稿がオンかどうか（ローカル改善）。設定メニューの初期値用。
 auto_topic_enabled: z.boolean(),
+// 自動投稿の残り回数（ローカル改善）: 連続自動投稿の上限（TOPIC_MAX_AUTO）
+// から現在の連続自動投稿回数（auto_topic_count）を引いたもの。0未満には
+// ならない。自動がオンでも残り0なら一覧では通常表示に戻すために使う。
+auto_topic_remaining: z.number(),
 });
 
 const requestInfoOut = z.object({
@@ -4151,6 +4155,9 @@ export const Actions = {
           // 「自動の設定」（自動投稿）が有効かどうか。一覧で有効なグループの
           // 行の枠色を変えて見分けるために使う（characters 側と同じ意味）。
           auto_topic_enabled: z.boolean(),
+          // 自動投稿の残り回数（characters 側と同じ意味）。自動がオンでも
+          // 残り0なら一覧の枠色とバッジは付けず、通常表示に戻す。
+          auto_topic_remaining: z.number(),
           // このグループを対象にするスケジュール（既存グループ型）が1個以上
           // あるかどうか。一覧で自動より暗い青の枠色と「スケジュール」の
           // バッジを付けて見分けるために使う（自動と両方ある時は自動の
@@ -4195,6 +4202,7 @@ export const Actions = {
           last_activity_at: stats.lastActivityAt,
           last_message_preview: stats.lastMessagePreview,
           auto_topic_enabled: c.autoTopicEnabled === 1,
+          auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - c.autoTopicCount),
         });
       }
       const groupRows = await db.select().from(schema.groups).orderBy(asc(schema.groups.id));
@@ -4223,6 +4231,7 @@ export const Actions = {
           request_status: info.status,
           reviewing: info.reviewing,
           auto_topic_enabled: g.autoTopicEnabled === 1,
+          auto_topic_remaining: Math.max(0, TOPIC_MAX_AUTO - g.autoTopicCount),
           scheduled: scheduledGroupIds.has(g.id),
           first_unread_seq: stats.firstUnreadSeq,
           last_activity_at: stats.lastActivityAt ?? g.createdAt.toISOString(),
