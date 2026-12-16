@@ -22,6 +22,7 @@ import { existsSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { DEFAULT_AVATAR_MANAGER_SLUG } from "./env-defaults";
 
 export const privileged = definePrivilegedContracts({
   resolveHostAddresses: {
@@ -50,6 +51,9 @@ export const privileged = definePrivilegedContracts({
       runtime_dir: z.string().min(1).max(1024),
       // Claude Code の実行時カレントフォルダ（CHARA_CHAT_WORK_DIR）。
       work_dir: z.string().min(1).max(1024),
+      // 連携先（アバター総合管理）のスペース slug
+      // （CHARA_CHAT_AVATAR_MANAGER_SLUG。未設定時は従来の値）。
+      avatar_manager_slug: z.string().min(1).max(128),
     }),
   },
 });
@@ -97,6 +101,8 @@ export const privilegedHandlers = definePrivilegedHandlers(privileged, {
       credentials_path: pick("CHARA_CHAT_CREDENTIALS_PATH", join(home, ".claude", ".credentials.json"), join(home, ".claude", ".credentials.json")),
       runtime_dir: pick("CHARA_CHAT_RUNTIME_DIR", join(legacyBase, "runtime"), join(genericBase, "runtime")),
       work_dir: pick("CHARA_CHAT_WORK_DIR", join(legacyBase, "workdir"), join(genericBase, "workdir")),
+      avatar_manager_slug:
+        process.env.CHARA_CHAT_AVATAR_MANAGER_SLUG?.trim() || DEFAULT_AVATAR_MANAGER_SLUG,
     };
   },
 });

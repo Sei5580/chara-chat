@@ -19,7 +19,7 @@ return `「${title}」\n${s}`;
 /** avatar-profile v1.0 JSON → 設定本文＋関係・呼び方（配信ツールの変換仕様と同一）。 */
 export function profileToParts(profile: Record<string, unknown>): ProfileParts {
 if (!profile || profile["format"]!== "avatar-profile") {
-throw new Error("avatar-profile 形式ではないJSONです");
+throw new Error("avatar-profile 形式ではないJSONです（アバター総合管理アプリの書き出しを使ってください）");
 }
 const parts: (string | null)[] = [];
 parts.push(section("名前", profile["name"]));

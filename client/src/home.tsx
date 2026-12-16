@@ -11,7 +11,7 @@ import { ImageEditSheet } from "./image-edit";
 import { ImportSheet } from "./import-sheet";
 import { SchedulingSection, ScheduleEditSheet } from "./scheduling";
 import { CharacterCreateSheet, CharacterSettingsEditSheet, RenameCharacterSheet } from "./settings-form";
-import { deviceKey, sortCharactersBy, saveFile, exportFolderName, imageExtFromMime, buildZipBlob, errMsg, normalizeKanaForSearch, scrollToPageTop, FIELDS } from "./shared";
+import { deviceKey, sortCharactersBy, saveFile, exportFolderName, imageExtFromMime, buildZipBlob, errMsg, useImportStatus, normalizeKanaForSearch, formatElapsed, elapsedSecondsSince, scrollToPageTop, FIELDS } from "./shared";
 import type { CharSort, CharSortDir, GroupItem, CharacterItem, SaveFileResult, View, ScheduleItem, GlobalSettings, Home } from "./shared";
 import { ConfirmSheet, TopActionBar } from "./sheets";
 import { CharacterCheckList, SelectedCharacterIcons, autoFrameActive, Avatar, UnreadBadge, AutoRemainingBadge, CategoryChips, StatusBadge, UnrepliedBadge, PageNav } from "./widgets";
@@ -804,6 +804,9 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   // 「スケジュールで自動作成」ボタン: 同じグループタブ内にあるスケジュール
   // 管理セクションへのスクロール先。
   const scheduleSectionRef = useRef<HTMLDivElement>(null);
+  const { importKick, importStatus, now: importNow } = useImportStatus();
+  const [importBannerDismissedFor, setImportBannerDismissedFor] = useState<string | null>(null);
+  const importFinishedKey = importStatus.data?.finished_at ?? null;
 
   // タブと個人タブのコントロール（見出し・検索・並び替え・カテゴリ）は
   // キャラ一覧の読み込みを待たず先に表示する（2026-12-11、利用者要望）。
@@ -929,6 +932,34 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     <div className="mt-4 flex h-40 items-center justify-center" role="status" aria-label={T.common.loading}>
       <p className="text-sm" style={{ color: "var(--dim)" }}>{T.common.loading}</p>
     </div>
+  );
+  const importBanners = (
+    <>
+      {importStatus.data?.state === "running" && (
+        <div className="mt-3 rounded-2xl px-4 py-3 text-sm" style={{ background: "var(--accent-soft)", color: "var(--text)" }} role="status">
+          {T.importStatus.runningBanner(
+            importStatus.data.started_at
+              ? formatElapsed(elapsedSecondsSince(importStatus.data.started_at, importNow))
+              : "",
+          )}
+        </div>
+      )}
+      {importStatus.data && (importStatus.data.state === "done" || importStatus.data.state === "failed") && importFinishedKey && importBannerDismissedFor !== importFinishedKey && importStatus.data.finished_at && Date.now() - new Date(importStatus.data.finished_at).getTime() < 10 * 60 * 1000 && (
+        <div className="mt-3 flex items-start gap-2 rounded-2xl px-4 py-3 text-sm" style={{ background: "var(--accent-soft)", color: importStatus.data.state === "failed" ? "var(--danger)" : "var(--text)" }} role="status">
+          <p className="min-w-0 flex-1">
+            {importStatus.data.state === "done" ? T.importStatus.doneBanner(importStatus.data.note) : T.importStatus.failedBanner(importStatus.data.note)}
+          </p>
+          <button type="button" onClick={() => setImportBannerDismissedFor(importFinishedKey)} aria-label={T.importStatus.dismissAria} className="shrink-0 text-sm font-bold" style={{ color: "var(--dim)" }}>
+            ×
+          </button>
+        </div>
+      )}
+      {importStatus.data && importStatus.data.image_failures.length > 0 && (
+        <div className="mt-3 rounded-2xl px-4 py-3 text-sm font-bold" style={{ background: "var(--accent-soft)", color: "var(--danger)" }} role="alert">
+          {T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}
+        </div>
+      )}
+    </>
   );
   // お気に入りの印（2026-12-04）: セルの右上に★を重ねて表示する。
   // タップは素通しさせる（pointer-events-none）。
@@ -1217,6 +1248,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     return (
       <main className="mx-auto w-full max-w-2xl px-4 pb-10">
         {tabBar}
+        {importBanners}
         {homeTab === "personal" && (
           <section aria-label={T.home.charactersSectionAria}>
             {personalControls(
@@ -1343,6 +1375,7 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   return (
     <main className="mx-auto w-full max-w-2xl px-4 pb-10">
       {tabBar}
+      {importBanners}
       {homeTab === "personal" && (
       <section aria-label={T.home.charactersSectionAria}>
         {personalControls(false, categories, characters.length > 0)}
@@ -1355,9 +1388,33 @@ export function HomeView({ go }: { go: (v: View) => void }) {
             <div className="mt-4 flex flex-col gap-2">
               <button
                 type="button"
-                onClick={() => setShowImport(true)}
-                className="rounded-full px-4 py-2.5 font-bold text-white"
+                onClick={() => importKick.mutate()}
+                disabled={importKick.isPending || importStatus.data?.state === "running"}
+                className="rounded-full px-4 py-2.5 font-bold text-white disabled:opacity-50"
                 style={{ background: "var(--accent)" }}
+              >
+                {importStatus.data?.state === "running" ? T.importStatus.running : T.home.bulkImport}
+              </button>
+              {importStatus.data?.state === "running" && (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.runningNote}</p>
+              )}
+              {importStatus.data?.state === "done" && importStatus.data.note && (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.importStatus.doneNote(importStatus.data.note)}</p>
+              )}
+              {importStatus.data?.state === "failed" && (
+                <p className="text-xs" style={{ color: "var(--danger)" }}>{T.importStatus.failedNote(importStatus.data.note)}</p>
+              )}
+              {importStatus.data && importStatus.data.image_failures.length > 0 && (
+                <p className="text-xs font-bold" style={{ color: "var(--danger)" }} role="alert">{T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}</p>
+              )}
+              {importKick.isSuccess && importStatus.data?.state !== "running" && !importStatus.data?.note && (
+                <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.importStarted}</p>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowImport(true)}
+                className="rounded-full px-4 py-2.5 font-bold"
+                style={{ background: "var(--surface-alt)", color: "var(--text)" }}
               >
                 {T.home.addByJson}
               </button>

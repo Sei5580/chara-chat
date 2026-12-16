@@ -293,6 +293,13 @@ export const mediatorActions = {
       events.push(`このアプリには今、キャラクターが${allChars.length}人いる`);
       const activeGroups = await db.select().from(schema.groups).where(eq(schema.groups.status, "active"));
       if (activeGroups.length) events.push(`グループチャットは${activeGroups.length}件ある`);
+      const imp = await getMetaMany(db, ["import_state", "import_finished_at", "import_note"]);
+      const impState = imp.get("import_state") ?? "";
+      const impFinished = Number(imp.get("import_finished_at") || "0");
+      const impNote = imp.get("import_note") ?? "";
+      if (impState === "done" && impFinished > 0 && now - impFinished < 14 * 24 * 3600 * 1000 && impNote) {
+        events.push(`最近、アバター管理からの一括取り込みが行われた（${impNote.slice(0, 120)}）`);
+      }
       // スケジュール経由の上書き（2026-11-29）: kickTopic が記録した
       // スケジュールIDがある時は、そのスケジュールの頻度・リクエストを
       // 対象側の設定より優先する。

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import type { Actions } from "../../server/src/actions";
 import { normalizeKanaForSearch, sortCharacterLike } from "../../server/src/character-list";
@@ -199,6 +200,66 @@ export function useNow(enabled: boolean, intervalMs = 5000): number {
 export function elapsedSecondsSince(iso: string | null | undefined, now: number): number {
   if (!iso) return 0;
   return Math.max(0, Math.floor((now - new Date(iso).getTime()) / 1000));
+}
+
+/**
+ * 一括取り込みの状態まわり（一覧と取り込みシートで共用）: キック、状態の
+ * ポーリング、running→done/failed 遷移時の一覧再取得、取り込み中の
+ * 経過表示用の現在時刻。
+ */
+export function useImportStatus() {
+  const queryClient = useQueryClient();
+  const importKick = useMutation({
+    mutationFn: async () => await api.requestImport({}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+      queryClient.invalidateQueries({ queryKey: ["import-status"] });
+    },
+  });
+  // 一括取り込みのステータス（ローカル改善4の復元）: 状態をポーリングし、
+  // 取り込み中はバナーを出し、完了・失敗したら一覧を再取得して結果バナーを出す。
+  const importStatus = useQuery({
+    queryKey: ["import-status"],
+    queryFn: () => api.getImportStatus({}),
+    refetchInterval: (q) => (q.state.data?.state === "running" ? 5000 : 15000),
+    refetchOnWindowFocus: false,
+  });
+  const prevImportStateRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const st = importStatus.data?.state;
+    if (!st) return;
+    const prev = prevImportStateRef.current;
+    prevImportStateRef.current = st;
+    if ((st === "done" || st === "failed") && prev === "running") {
+      queryClient.invalidateQueries({ queryKey: ["home"] });
+    }
+  }, [importStatus.data?.state, queryClient]);
+  // 取り込み中の経過時間表示用に現在時刻を定期更新する。
+  const now = useNow(importStatus.data?.state === "running");
+  return { importKick, importStatus, now };
+}
+
+/**
+ * カテゴリのアバター管理への反映の状態まわり（取り込みシートで使用）:
+ * キックと状態のポーリング。useImportStatus と同じ形で、反映中は
+ * 経過表示用の現在時刻も返す。
+ */
+export function useCategoryPushStatus() {
+  const queryClient = useQueryClient();
+  const pushKick = useMutation({
+    mutationFn: async () => await api.requestCategoryPush({}),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["category-push-status"] });
+    },
+  });
+  const pushStatus = useQuery({
+    queryKey: ["category-push-status"],
+    queryFn: () => api.getCategoryPushStatus({}),
+    refetchInterval: (q) => (q.state.data?.state === "running" ? 5000 : 15000),
+    refetchOnWindowFocus: false,
+  });
+  const now = useNow(pushStatus.data?.state === "running");
+  return { pushKick, pushStatus, now };
 }
 
 // チャット画面のレイアウト固定（v1.16 で整理）: 対策は次の2つだけに絞る。

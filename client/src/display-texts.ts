@@ -14,6 +14,8 @@
 // 複数の名前空間にまたがって使う同一文言は、表記のずれを防ぐため定数へ
 // 寄せて参照する。
 const GENERATION_FAILED = "生成に失敗しました";
+const IMPORT_DONE = "取り込みが完了しました。";
+const IMPORT_FAILED = "取り込みに失敗しました。";
 const GROUP_DELETE_DESC = "このグループを削除します。元には戻せません";
 const SCHEDULE_CREATE = "スケジュールを作成";
 // レビューまわりで名前空間をまたいで使う同一文言（通常レビュー・設定全体
@@ -325,6 +327,33 @@ export const TEXTS = {
     setFailed: "設定に失敗しました",
   },
 
+  // ------------------------------------------------------------ 一括取り込みのステータス（ローカル改善4の復元）
+  importStatus: {
+    running: "取り込み中…",
+    runningBanner: (elapsed: string) =>
+      elapsed ? `アバター管理から一括取り込み中です…（${elapsed}経過）` : "アバター管理から一括取り込み中です…",
+    runningNote: "取り込み中です。完了するまでしばらくお待ちください。このシートを閉じても取り込みは続きます。",
+    doneBanner: (note: string) => (note ? `${IMPORT_DONE}${note}` : IMPORT_DONE),
+    failedBanner: (note: string) => (note ? `${IMPORT_FAILED}${note}` : IMPORT_FAILED),
+    doneNote: (note: string) => (note ? note : IMPORT_DONE),
+    failedNote: (note: string) => (note ? note : IMPORT_FAILED),
+    dismissAria: "取り込み結果の表示を閉じる",
+    imageFailedNotice: (count: number) => `画像を取得できなかったキャラが${count}件あります`,
+  },
+
+  // ------------------------------------------------------------ カテゴリのアバター管理への反映
+  categoryPush: {
+    button: "カテゴリをアバター管理へ反映",
+    desc: "このアプリで登録したカテゴリ割り当てを、アバター管理の同名プロファイルへ適用します（カテゴリ以外は変更しません）。",
+    running: "反映中…",
+    runningBanner: (elapsed: string) =>
+      elapsed ? `カテゴリをアバター管理へ反映中です…（${elapsed}経過）` : "カテゴリをアバター管理へ反映中です…",
+    runningNote: "反映中です。完了するまでしばらくお待ちください。このシートを閉じても反映は続きます。",
+    doneBanner: (note: string) => (note ? `カテゴリの反映が完了しました。${note}` : "カテゴリの反映が完了しました。"),
+    failedBanner: (note: string) => (note ? `カテゴリの反映に失敗しました。${note}` : "カテゴリの反映に失敗しました。"),
+    started: "反映を開始しました。完了まで少し時間がかかります。",
+  },
+
   // ------------------------------------------------------------ お気に入り
   favorite: {
     add: "お気に入りに登録",
@@ -602,7 +631,11 @@ export const TEXTS = {
     favoriteMarkAria: "お気に入り",
     settingsAria: (name: string) => `${name}の設定`,
     noCharacters:
-      "まだキャラクターがいません。書き出しJSONを貼るか、一から作成して追加できます。",
+      "まだキャラクターがいません。アバター総合管理のプロファイルを取り込むか、書き出しJSONを貼って追加できます。",
+    bulkImport: "アバター管理から一括取り込み",
+    importStarted:
+      "取り込みを開始しました。反映まで少し時間がかかります。この画面は自動で更新されます。",
+    importStartedShort: "取り込みを開始しました。反映まで少し時間がかかります。",
     addByJson: "書き出しJSONで追加",
     categoryFilterEmpty:
       "このカテゴリのキャラクターはいません。キャラの設定メニュー「カテゴリを設定」から分類できます。",
@@ -1298,6 +1331,7 @@ export const TEXTS = {
       `ファイルから取り込みました（追加 ${added}件・更新 ${updated}件）。`,
     multiPartial: (added: number, updated: number, failedNames: string[]) =>
       `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
+    bulkImportWithImages: "アバター管理から一括取り込み（画像つき）",
     createNewButton: "一から作成する",
   },
 

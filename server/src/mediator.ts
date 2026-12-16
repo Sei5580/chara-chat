@@ -1,6 +1,7 @@
 import type { Ctx } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { getMeta, setMeta } from "./core";
+import { DEFAULT_AVATAR_MANAGER_SLUG } from "./env-defaults";
 import type { Db } from "./core";
 
 
@@ -82,15 +83,19 @@ const MEDIATOR_MESSAGE = [
 // も無ければプレースホルダ（=従来のパス）をそのまま使う（この環境では
 // どちらでも従来通りのパスになる）。
 // スペース slug も同様に環境固有のため、手順文にはプレースホルダ
-// （{{self_slug}}）で保持し、組み立て時に ctx.slug（実行環境が渡す
-// 実際の値）へ差し替える（2026-12-12）。別の Muse へ移しても
-// 自動で追随する。
+// （{{self_slug}} / {{avatar_manager_slug}}）で保持し、組み立て時に
+// 差し替える（2026-12-12）。自アプリの slug は ctx.slug（実行環境が
+// 渡す実際の値）、アバター総合管理の slug は環境変数
+// CHARA_CHAT_AVATAR_MANAGER_SLUG で上書きでき、未設定時は従来の値を
+// 既定とする。別の Muse へ移しても、自アプリ側は自動で追随し、
+// 連携先だけ環境変数で差し替えればよい。
 export interface MediatorPaths {
   claudeBin: string;
   configDir: string;
   credentialsPath: string;
   runtimeDir: string;
   workDir: string;
+  avatarManagerSlug: string;
 }
 
 const FALLBACK_PATHS: MediatorPaths = {
@@ -99,17 +104,25 @@ const FALLBACK_PATHS: MediatorPaths = {
   credentialsPath: "~/.claude/.credentials.json",
   runtimeDir: "~/workspace/your_files/chara-chat/runtime",
   workDir: "~/workspace/your_files/chara-chat/workdir",
+  avatarManagerSlug: DEFAULT_AVATAR_MANAGER_SLUG,
 };
 
 const MEDIATOR_PATHS_META_KEY = "mediator_paths_json";
 
 /** 手順文の slug プレースホルダを実際の値へ差し替える。 */
-export function applyMediatorSlugs(message: string, selfSlug: string): string {
-  return message.replaceAll("{{self_slug}}", selfSlug);
+export function applyMediatorSlugs(
+  message: string,
+  selfSlug: string,
+  avatarManagerSlug?: string,
+): string {
+  const withSelf = message.replaceAll("{{self_slug}}", selfSlug);
+  return avatarManagerSlug === undefined
+    ? withSelf
+    : withSelf.replaceAll("{{avatar_manager_slug}}", avatarManagerSlug);
 }
 
 function buildMediatorMessage(p: MediatorPaths, selfSlug: string): string {
-  return applyMediatorSlugs(MEDIATOR_MESSAGE, selfSlug)
+  return applyMediatorSlugs(MEDIATOR_MESSAGE, selfSlug, p.avatarManagerSlug)
     .replaceAll("$HOME/.local/bin/claude", p.claudeBin)
     .replaceAll("$HOME/workspace/your_files/chara-chat/claude-config", p.configDir)
     .replaceAll("~/workspace/your_files/chara-chat/claude-config", p.configDir)
@@ -127,6 +140,7 @@ async function resolveMediatorPaths(ctx: Ctx, db: Db): Promise<MediatorPaths> {
       credentialsPath: r.credentials_path,
       runtimeDir: r.runtime_dir,
       workDir: r.work_dir,
+      avatarManagerSlug: r.avatar_manager_slug,
     };
     await setMeta(db, MEDIATOR_PATHS_META_KEY, JSON.stringify(paths));
     return paths;
@@ -142,13 +156,54 @@ async function resolveMediatorPaths(ctx: Ctx, db: Db): Promise<MediatorPaths> {
       typeof cached.runtimeDir === "string" &&
       typeof cached.workDir === "string"
     ) {
-      return cached as MediatorPaths;
+      // avatarManagerSlug の無い古いキャッシュは既定値で補う。
+      return {
+        ...(cached as MediatorPaths),
+        avatarManagerSlug:
+          typeof cached.avatarManagerSlug === "string" && cached.avatarManagerSlug
+            ? cached.avatarManagerSlug
+            : DEFAULT_AVATAR_MANAGER_SLUG,
+      };
     }
   } catch {
     // キャッシュが無い・壊れている場合はプレースホルダ（従来のパス）を使う。
   }
   return FALLBACK_PATHS;
 }
+
+/**
+ * slug プレースホルダを含む手順文（取り込み・カテゴリ反映）を、
+ * 実際の slug へ差し替えて返す。自アプリの slug は ctx.slug、
+ * アバター総合管理の slug は環境変数で上書きできる解決結果を使う。
+ */
+export async function buildSlugMessage(ctx: Ctx, db: Db, message: string): Promise<string> {
+  const paths = await resolveMediatorPaths(ctx, db);
+  return applyMediatorSlugs(message, ctx.slug, paths.avatarManagerSlug);
+}
+
+// 一括転送（ローカル改善: 上流リポジトリには無い。次回 pull で競合したら
+// マージ/破棄を利用者に聞くこと）: 取り込み仲介の手順は「二段構え」。
+// まず軽い一覧（listProfileStubs: id・name・updated_at のみ）とキャラ
+// チャット側の記録状態（getImportStates）を突き合わせて仲介側で差分を
+// 判定し、変更がある場合だけ、その分のIDを指定して exportAllProfiles で
+// 全文を取得し importCharactersBulk へ渡す。変更が無ければ全文は一切
+// 取得しない（旧方式は変更ゼロでも全件の全文が仲介を往復し、かえって
+// 遅かったため二段構えへ改訂した）。画像取得・取り込み・サーバ側の最終
+// 差分判定は importCharactersBulk が行う。従来の「1件ずつ読んで1件ずつ
+// 書く」手順（exportProfile＋importCharacter の繰り返し）は使わない。
+export const IMPORT_MESSAGE = [
+"「キャラクターチャット」アプリ（スペース slug: {{self_slug}}）へ、アバター総合管理アプリ（スペース slug: {{avatar_manager_slug}}）の現在のプロファイルを一括で取り込んでください。取り込みは二段構えの一括転送方式です: まず軽い一覧だけで差分を判定し、全文の取得は変わったプロファイルだけに絞ります。1件ずつ exportProfile や importCharacter を呼んではなりません（遅くなるため）。一括取り込みでの画像の取得・保存は、すべてキャラクターチャット側のサーバが行います。手順5では画像をシェルでダウンロードしたり base64 化したりしてはなりません（バイト列を仲介経由で運ぶと途中で切れて画像が壊れるため）。画像が付かなかった場合の付け直しは、手順6（画像の二段目）と手順7（画像の分割転送）の検証つきの経路だけを使うこと。この環境向けの手順はこの文面が正であり、他の画像取得アクションを参照してはならない。",
+"",
+"手順:",
+"1. 軽い一覧の取得: artifact.invoke_action で slug={{avatar_manager_slug}} の listProfileStubs({}) を1回だけ呼び、削除されていない全プロファイルの軽い一覧（各要素は id・name・updated_at のみ）を得る。これが取り込み対象の全件である。",
+"2. 記録状態の取得: artifact.invoke_action で slug={{self_slug}} の getImportStates({}) を1回だけ呼び、取り込み済みキャラの記録状態（各要素は source_profile_id・name・source_updated_at。source_updated_at が null のものは未記録＝変更ありとして扱う）を得る。",
+"3. 差分判定（仲介側）: 手順1の一覧の各プロファイルについて、次に当てはまるものを「変更あり」とする。(a) source_profile_id がその id と一致する記録が無い。(b) 記録はあるが、記録済み source_updated_at が null、または一覧の updated_at と異なる（文字列として一致しない）。(c) id の記録は無いが、name が既存キャラの name と完全一致する（取り込み元でIDが作り直された付け替えケース）。それ以外（id の記録があり updated_at が一致するもの）は「変更なし」とする。",
+"4. 変更が1件も無い場合: 全文は一切取得せず（exportAllProfiles を呼ばず）、手順6・7を飛ばして手順8の結果報告へ進む。ただし getImportStatus の image_failures が空でない場合は、手順6・7（画像の二段目と分割転送）を先に行ってから結果報告へ進む。この場合の件数は 追加0件・更新0件・失敗0件・スキップ=手順1の全件数 とする。",
+"5. 変更がある場合だけ全文を取得して取り込む: (a) artifact.invoke_action で slug={{avatar_manager_slug}} の exportAllProfiles({ids: 手順3で変更ありと判定した id の配列}) を1回だけ呼び、変更分の全文を得る。ids を省略して全件取得してはならない。(b) 応答の profiles 配列をそのまま、slug={{self_slug}} の importCharactersBulk({entries: 手順5aの profiles 配列, batch_id: 末尾に示された batch_id の値}) へ1回だけ渡す。entries の各要素は exportAllProfiles のエントリを加工せずそのまま使うこと（id・name・updated_at・profile を欠かさない）。特に profile.images の代表画像オブジェクトに thumb_base64 が含まれている場合は、それも落とさずそのまま渡すこと（サーバ側で画像URLから取得できない時の受け口になるため、欠かすと画像が付かなくなる）。サーバ側でも差分判定を行い、変更なしのものはスキップし、新規・変更されたものだけを取り込む。画像もサーバ側が profile 内の画像参照（images の file/url 等）から直接取得し、完全性チェックを通ったものだけを保存する（壊れた画像は保存せず、既存の正常な画像は消さない）。応答には項目ごとの image_status（updated / unchanged / failed_kept_existing / failed）と image_failed_count が常に含まれる。会話履歴・参加グループは保持され、カテゴリは profile 内の categories（名前パスの配列）に従って割り当て直される（categories が無いプロファイルではカテゴリは変更されない）。",
+"6. 画像の二段目（画像が付かなかったキャラがいる場合のみ）: 手順5の importCharactersBulk の応答で image_failed_count が1件以上、または slug={{self_slug}} の getImportStatus({}) が返す image_failures が空でない場合に行う。(a) artifact.invoke_action で slug={{self_slug}} の getImageFetchFailures({}) を呼び、未解消の失敗記録（キャラ・URL・理由コード・詳細）を確認する。(b) 各キャラについて、実ブラウザ等でその画像を取得できたら、slug={{self_slug}} の updateCharacterImage({character_id, image_base64, image_mime}) で付け直す（付け直しが成功すると失敗記録は自動で解消される）。(c) 取得できなかった場合は、slug={{self_slug}} の reportImageFetchFailure({character_id, note: 取得できなかった理由}) を呼び、理由を失敗記録へ追記する。",
+"7. 画像の分割転送（二段目でも付け直せなかった画像がある場合）: 画像のバイト列を検証つきで分割転送する。(a) slug={{self_slug}} の beginImageUpload({character_id, total_chars, total_sha256, chunk_count, mime}) を呼ぶ（total_chars・total_sha256・chunk_count・mime は送り手側の画像情報に従う）。already_current=true が返れば、その画像は現在の画像と同一であり完了としてよい（ステージングは作られない）。(b) upload_id が返れば、送り手（アバター総合管理）の getProfileImageChunk で1チャンクずつ取得し、slug={{self_slug}} の appendImageChunk({upload_id, index, data, chunk_sha256}) へ渡す。mismatch=true が返れば、そのチャンクだけを取得し直して再送する（最大3回まで）。(c) 全チャンクを送り終えたら slug={{self_slug}} の commitImageUpload({upload_id}) を呼ぶ。画像が完了とみなせるのは、commit の image_status が updated の時、または begin が already_current を返した時だけである（importCharactersBulk の failed_kept_existing は完了とみなさない）。",
+"8. 結果報告（必須）: slug={{self_slug}} の reportImportResult({ok, note}) を必ず呼んでから終了する。件数は次の合計で数える: 追加・更新・失敗は importCharactersBulk の応答（added・updated・failed）の件数、スキップは importCharactersBulk の skipped に手順3で変更なしと判定した件数を加えたもの（手順4の場合は 追加0・更新0・失敗0・スキップ=全件数）。note には追加・更新・スキップの件数を必ず含めること（例: 「追加 2件・更新 3件・スキップ 17件」）。failed が1件以上ある場合は、その名前と理由（results の reason）も note に含める。あわせて、importCharactersBulk の results のうち追加・更新された項目で image_status が updated でないものがあれば、その件数と名前も note に含めること（failed_kept_existing を「更新成功」の報告に紛れさせない）。failed が0件なら ok=true、1件以上あれば ok=false とする。あわせて、手順1の全件数と、追加・更新・スキップ・失敗の内訳を短く報告する。",
+].join("\n");
 
 /**
  * 仲介タスクを起動する。失敗してもリクエスト自体は成立させる（チャット合図が代替経路）。

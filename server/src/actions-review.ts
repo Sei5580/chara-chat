@@ -262,7 +262,7 @@ export const reviewActions = {
       }
       const profile = parseAvatarProfile(rev.beforeJson);
       // 形式検証は従来通り profileToParts（applyProfileToCharacter 内）でも行われる。
-      if (!profile) throw new Error("avatar-profile 形式ではないJSONです");
+      if (!profile) throw new Error("avatar-profile 形式ではないJSONです（アバター総合管理アプリの書き出しを使ってください）");
       await applyProfileToCharacter(db, c, profile, rev.beforeJson);
       await db
         .update(schema.settingRevisions)

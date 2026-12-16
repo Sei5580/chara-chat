@@ -18,7 +18,7 @@
 2. 生成駆動の定期実行を設定する：1分間隔で `signalall` アクションを呼ぶ cron。これが返信生成・レビュー・再生成・議題作成・小説の各工程・スケジュール発火を駆動する。
 3. 返信通知をチャットへ配送する場合は、1分間隔で `getPendingNotifications` を確認し、items があれば `ackNotifications` してから本文をそのまま配送する定期実行も設定する（通知設定が OFF でも、ログイン切れの通知だけは届く）。
 4. 生成用の Claude Code が VM 上にインストールされ、ログイン済みであることを確認する。生成は、対象キャラクターの設定テキストだけを渡す独立した Claude Code ヘッドレスプロセス（仲介）で行われる。ログインが切れると生成は「ログイン待ち」としてキューに保持され、再ログイン後の `signalall` で自動再開する。
-5. キャラクター情報を取り込む：アプリ内の「キャラクターを追加」から、書き出しJSON（avatar-profile/1.0 形式）の貼り付け・ファイル選択で取り込むか、一から作成する。Muse が設定を作成して追加してもよい。
+5. キャラクター情報を取り込む：アプリ内の取り込み（avatar-profile/1.0 形式 JSON）か、Muse が設定を作成して追加する。連携先のアバター管理アプリがある環境では、その slug を環境変数で指定する（下記）。
 
 ## 前提条件と制限
 
@@ -37,6 +37,7 @@
 | `CHARA_CHAT_CREDENTIALS_PATH` | 認証情報のコピー元（Claude Code のログイン情報ファイル） | `~/.claude/.credentials.json` |
 | `CHARA_CHAT_RUNTIME_DIR` | 仕事ごとの作業フォルダ（system.txt / user.txt の置き場）の親フォルダ | `~/.local/share/chara-chat/runtime` |
 | `CHARA_CHAT_WORK_DIR` | Claude Code を実行する時のカレントフォルダ | `~/.local/share/chara-chat/workdir` |
+| `CHARA_CHAT_AVATAR_MANAGER_SLUG` | 連携先（アバター管理アプリ）のスペース slug | 従来の値（`server/src/env-defaults.ts`） |
 
 ## このリポジトリに入れていないもの
 
