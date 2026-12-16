@@ -22,7 +22,7 @@ export function GearIcon() {
   );
 }
 
-type MenuSheetItem = { label: string; description: string; onSelect: () => void; danger?: boolean };
+type MenuSheetItem = { label: string; description: string; onSelect: () => void; danger?: boolean; disabled?: boolean };
 
 /** メニューシート共通の土台（タイトル＋項目ボタン列＋閉じるボタン）。
  * leading はタイトル左に置く要素（キャラのアバターなど）。titleTruncate は
@@ -58,8 +58,9 @@ export function MenuSheet({
             <button
               key={item.label}
               type="button"
+              disabled={item.disabled}
               onClick={item.onSelect}
-              className="w-full rounded-2xl px-4 py-3 text-left"
+              className="w-full rounded-2xl px-4 py-3 text-left disabled:opacity-50"
               style={{ background: "var(--surface-alt)", color: "var(--text)" }}
             >
               <span className="block font-bold" style={item.danger ? { color: "var(--danger)" } : undefined}>{item.label}</span>

@@ -9,6 +9,7 @@ import { sweepRegenTimeouts, releaseAuthHeldRegenerations, releaseRateHeldRegene
 import { activeRequest, clearDraft, latestRequest } from "./requests";
 import { sweepReviewTimeouts } from "./reviews";
 import { evaluateSchedules } from "./scheduling";
+import { sweepExpiredGroups } from "./group-retention";
 import { chatUnreplied, groupUnreplied } from "./state-builders";
 import { sweepStaleTopics, scanAutoTopics, releaseAuthHeldTopics, releaseRateHeldTopics } from "./topics";
 import { handleWorkFailure, kickWriting, unfinishedWork, releaseDueRateHeldNovelWork, appendNovelWorkLog } from "./novel";
@@ -245,6 +246,14 @@ export async function runSignalAll(
   await releaseRateHeldRegenerations(db);
   await releaseAuthHeldTopics(ctx, db);
   await releaseRateHeldTopics(ctx, db);
+  // 古いグループの自動削除（2026-12-16）: 全体設定で ON の時だけ、
+  // 保持期間を過ぎたグループを削除する（既定 OFF では何もしない。
+  // 走査は最大6時間に1回へ間引く）。生成待ち・議題準備中の見張りと
+  // 保留の再開判定の後に行い、ここで失敗確定・再開した仕事の有無が
+  // 除外判定へ正しく反映されるようにする。削除したグループはこの後の
+  // 走査対象から自然に外れる。
+  const autoDeletedGroups = await sweepExpiredGroups(db);
+  if (autoDeletedGroups > 0) ctx.invalidateQueries();
   const targets: string[] = [];
   let firstRequestId = 0;
   const chars = await db.select().from(schema.characters).orderBy(asc(schema.characters.id));

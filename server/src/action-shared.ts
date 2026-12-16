@@ -4,6 +4,12 @@ import { lt } from "drizzle-orm";
 import * as schema from "./schema";
 import { getDb } from "./core";
 import type { Db } from "./core";
+import {
+  avatarLinkDisabledResult,
+  avatarLinkStartedResult,
+  isAvatarLinkEnabled,
+} from "./global-prefs";
+import type { AvatarLinkKickResult } from "./global-prefs";
 import { kickImport } from "./import-status";
 
 
@@ -43,6 +49,9 @@ export async function cleanupExpiredImageUploads(db: Db) {
 
 // アバター連携の自己紹介（getAvatarReceiverInfo）の応答スキーマ。
 // 連携の約束事として固定の値を返す（値はリテラルで固定する）。
+// link_enabled は全体設定「アバター管理との連携」の有効・無効で、
+// 既存フィールドは変えずに追加したもの（2026-12-16）。連携側は
+// link_enabled=false の時、この受け口が無効だと判断できる。
 export const avatarReceiverInfoResponse = z.object({
   protocol: z.literal("avatar-profile-receiver"),
   protocol_version: z.literal(1),
@@ -51,16 +60,31 @@ export const avatarReceiverInfoResponse = z.object({
   push_action: z.literal("importCharactersBulk"),
   states_action: z.literal("getImportStates"),
   status_action: z.literal("getImportStatus"),
+  link_enabled: z.boolean(),
+});
+
+// 連携キック系アクション（requestImport / kickInitialImport /
+// requestCategoryPush）の応答スキーマ。従来の { ok: true } に
+// started / avatar_link_enabled / message を追加した形で、連携が
+// 無効な時は仲介を開始せず started=false でその旨を返す。
+export const avatarLinkKickResponse = z.object({
+  ok: z.literal(true),
+  started: z.boolean(),
+  avatar_link_enabled: z.boolean(),
+  message: z.string(),
 });
 
 /**
  * プロファイル再取り込みの実体。requestImport が正で、kickInitialImport は
  * 互換用エイリアスとして同じ実体へ委譲する（公開アクション名は外部から
  * 参照され得るため、名前は両方残す）。
+ * 全体設定でアバター管理との連携が OFF の時は、仲介を開始せず
+ * started=false の結果を返す（2026-12-16）。
  */
-export async function runRequestImport(ctx: Ctx): Promise<{ ok: true }> {
+export async function runRequestImport(ctx: Ctx): Promise<AvatarLinkKickResult> {
   const db = getDb(ctx);
+  if (!(await isAvatarLinkEnabled(db))) return avatarLinkDisabledResult();
   await kickImport(ctx, db);
   ctx.invalidateQueries();
-  return { ok: true };
+  return avatarLinkStartedResult();
 }

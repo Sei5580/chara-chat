@@ -54,6 +54,23 @@
 // 修正指示の実行は全体ログに記録し、ログイン待ち・制限待ちの扱いは
 // 従来通りで、修正指示の失敗で再試行回数を余分に消費しない。
 //
+// グループのお気に入り絞り込み・古いグループの自動削除・アバター管理連携の
+// ON/OFF（2026-12-16）: お気に入りは既存の setFavorite と一覧の★・優先
+// 並び替えに、一覧の「お気に入りのみ表示」トグルを足した。自動削除は全体
+// 設定（既定 OFF、保持期間 7/30/60/90/180日・既定90日）で ON の時だけ、
+// runSignalAll に相乗りして最終活動から保持期間を過ぎたグループを削除する
+// （お気に入り・既存グループ型スケジュールの対象・生成待ち／生成中は除外。
+// 削除は全体ログへ記録。group-retention.ts）。アバター管理との連携は全体
+// 設定（既定 OFF。ただし設定未保存でも既存データがある環境では ON を明示
+// 保存して既存の状態を維持する）で、OFF の時は一括取り込み・カテゴリ反映の
+// 導線を出さず、requestImport / kickInitialImport / requestCategoryPush は
+// 仲介を開始せず started=false を返し、getAvatarReceiverInfo は追加
+// フィールド link_enabled=false を返し、importCharactersBulk は連携無効の
+// エラーで拒否する。手動のJSON取り込み（importCharacter）は OFF でも
+// 従来どおり使える。一括取り込みの導線は「キャラを追加」メニューから
+// 個人タブの「その他」メニューへ移設した。設定の保存先は meta
+// （global-prefs.ts）。
+//
 import type { ActionsModule } from "@hatch/space-sdk";
 import { adminActions } from "./actions-admin";
 import { chatActions } from "./actions-chat";

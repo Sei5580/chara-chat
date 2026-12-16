@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { TEXTS as T } from "./display-texts";
-import { extractProfileImageUrl, errMsg, useImportStatus, useCategoryPushStatus, FIELDS, formatElapsed, elapsedSecondsSince } from "./shared";
+import { deviceKey, extractProfileImageUrl, errMsg, useCategoryPushStatus, FIELDS, formatElapsed, elapsedSecondsSince } from "./shared";
 import { SheetHeader } from "./sheets";
 
 
@@ -89,8 +89,18 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
       setDone(T.importSheet.multiDone(added, updated));
     }
   };
-  const { importKick, importStatus, now: sheetNow } = useImportStatus();
   const { pushKick, pushStatus, now: pushNow } = useCategoryPushStatus();
+  // アバター管理との連携（全体設定、既定 OFF。既存データのある環境では
+  // サーバ側で ON が維持される）。OFF の時はカテゴリ反映の導線を出さない
+  // （手動のJSON取り込みは従来どおり。一括取り込みは「その他」メニューへ
+  // 移設済みで、そちらでも連携 OFF の時は隠れる）。
+  const globalSettings = useQuery({
+    queryKey: ["global-settings"],
+    queryFn: () => api.getGlobalSettings({ device_key: deviceKey() }),
+    staleTime: 60000,
+    refetchOnWindowFocus: false,
+  });
+  const avatarLinkEnabled = globalSettings.data?.avatar_link_enabled ?? false;
   return (
     // 閉じる操作は右上の×と、シート外（オーバーレイ）のクリックのみ。
     // 下部の「閉じる」ボタンは置かない（2026-12-12 利用者要望）。
@@ -164,38 +174,13 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
         >
           {T.importSheet.importButton}
         </button>
-        <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
-          <button
-            type="button"
-            onClick={() => importKick.mutate()}
-            disabled={importKick.isPending || importStatus.data?.state === "running"}
-            className="w-full rounded-full px-4 py-2.5 font-bold disabled:opacity-50"
-            style={{ background: "var(--surface-alt)", color: "var(--text)" }}
-          >
-            {importStatus.data?.state === "running" ? T.importStatus.running : T.importSheet.bulkImportWithImages}
-          </button>
-          {importStatus.data?.state === "running" && (
-            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">
-              {T.importStatus.runningBanner(
-                importStatus.data.started_at
-                  ? formatElapsed(elapsedSecondsSince(importStatus.data.started_at, sheetNow))
-                  : "",
-              )} {T.importStatus.runningNote}
-            </p>
-          )}
-          {importStatus.data?.state === "done" && (
-            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }} role="status">{T.importStatus.doneBanner(importStatus.data.note)}</p>
-          )}
-          {importStatus.data?.state === "failed" && (
-            <p className="mt-2 text-xs" style={{ color: "var(--danger)" }} role="alert">{T.importStatus.failedBanner(importStatus.data.note)}</p>
-          )}
-          {importStatus.data && importStatus.data.image_failures.length > 0 && (
-            <p className="mt-2 text-xs font-bold" style={{ color: "var(--danger)" }} role="alert">{T.importStatus.imageFailedNotice(importStatus.data.image_failures.length)}</p>
-          )}
-          {importKick.isSuccess && importStatus.data?.state !== "running" && importStatus.data?.state !== "done" && importStatus.data?.state !== "failed" && (
-            <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.home.importStartedShort}</p>
-          )}
-        </div>
+        {!avatarLinkEnabled && (
+          <p className="mt-5 border-t pt-4 text-xs leading-relaxed" style={{ color: "var(--dim)", borderColor: "var(--border)" }}>
+            {T.importSheet.avatarLinkOffNote}
+          </p>
+        )}
+        {avatarLinkEnabled && (
+        <>
         <div className="mt-5 border-t pt-4" style={{ borderColor: "var(--border)" }}>
           <p className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.categoryPush.desc}</p>
           <button
@@ -226,6 +211,8 @@ export function ImportSheet({ onClose, onCreateNew }: { onClose: () => void; onC
             <p className="mt-2 text-xs" style={{ color: "var(--dim)" }}>{T.categoryPush.started}</p>
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
   );

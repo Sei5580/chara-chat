@@ -2,10 +2,17 @@ import { defineAction, z } from "@hatch/space-sdk";
 import { privileged } from "@space/privileged";
 import { asc, eq, sql } from "drizzle-orm";
 import * as schema from "./schema";
-import { avatarReceiverInfoResponse, okResponse, runRequestImport, imageFailureOutSchema, cleanupExpiredImageUploads, IMAGE_UPLOAD_TTL_MS } from "./action-shared";
+import { avatarLinkKickResponse, avatarReceiverInfoResponse, okResponse, runRequestImport, imageFailureOutSchema, cleanupExpiredImageUploads, IMAGE_UPLOAD_TTL_MS } from "./action-shared";
 import { addAppLog } from "./app-log";
 import { kickCategoryPush, readCategoryPushStatus, writeCategoryPushStatus } from "./category-push";
 import { getDb, strVal, getCharacterOrThrow } from "./core";
+import {
+  assertAvatarLinkEnabled,
+  avatarLinkDisabledResult,
+  avatarLinkStartedResult,
+  isAvatarLinkEnabled,
+} from "./global-prefs";
+import type { AvatarLinkKickResult } from "./global-prefs";
 import type { CharacterRow } from "./core";
 import { sha256Hex, IMAGE_FETCH_MAX_BYTES, validImageMime } from "./images-fetch";
 import { importOneProfile, profileImageUrl, profileImageThumbBase64, listImageFetchFailures, clearImageFetchFailure, saveCharacterImageBlob, replaceCharacterImage } from "./import-profile";
@@ -47,7 +54,7 @@ export const importActions = {
   // 読んで1件ずつ書く」手順はこの一括手順に置き換えた（importCharacter
   // 自体は互換のため残す）。
   importCharactersBulk: defineAction({
-    description: "アバター総合管理の exportAllProfiles の結果（プロファイルID・名前・更新日時・本体JSONの配列）を一括で受け取り、差分判定と取り込みをサーバ側でまとめて行います。既存キャラとの照合は importCharacter と同じ規則（プロファイルID優先、無ければ名前の完全一致で更新対象としIDを付け替え）。記録済みの source_updated_at とエントリの updated_at が一致するもの（および記録の方が新しいもの）はスキップし、新規・変更されたものだけを取り込みます（設定の上書き、画像はプロファイル内の参照からサーバ側で直接取得＋完全性チェック、壊れた画像は保存しない・既存の正常な画像は消さない、会話履歴・参加グループは保持、カテゴリはプロファイルの categories（名前パス）があればその内容で置き換え・無ければ変更しない、source_updated_at を記録）。代表画像オブジェクトに thumb_base64 が含まれている場合は、サーバ側で画像を取得できない時の受け口として使います（通常の画像と同じ検証を通ったものだけ保存）。画像を取得できなかったキャラは理由コードつきで失敗記録に残ります（getImageFetchFailures で参照可能）。応答には追加・更新・スキップ・失敗の件数と、項目ごとの結果に加え、項目ごとの image_status（updated / unchanged / failed_kept_existing / failed）と image_failed_count を常に含みます。1件の失敗で全体は止めず、その項目だけ failed として理由を返します。",
+    description: "アバター総合管理の exportAllProfiles の結果（プロファイルID・名前・更新日時・本体JSONの配列）を一括で受け取り、差分判定と取り込みをサーバ側でまとめて行います。既存キャラとの照合は importCharacter と同じ規則（プロファイルID優先、無ければ名前の完全一致で更新対象としIDを付け替え）。記録済みの source_updated_at とエントリの updated_at が一致するもの（および記録の方が新しいもの）はスキップし、新規・変更されたものだけを取り込みます（設定の上書き、画像はプロファイル内の参照からサーバ側で直接取得＋完全性チェック、壊れた画像は保存しない・既存の正常な画像は消さない、会話履歴・参加グループは保持、カテゴリはプロファイルの categories（名前パス）があればその内容で置き換え・無ければ変更しない、source_updated_at を記録）。代表画像オブジェクトに thumb_base64 が含まれている場合は、サーバ側で画像を取得できない時の受け口として使います（通常の画像と同じ検証を通ったものだけ保存）。画像を取得できなかったキャラは理由コードつきで失敗記録に残ります（getImageFetchFailures で参照可能）。応答には追加・更新・スキップ・失敗の件数と、項目ごとの結果に加え、項目ごとの image_status（updated / unchanged / failed_kept_existing / failed）と image_failed_count を常に含みます。1件の失敗で全体は止めず、その項目だけ failed として理由を返します。全体設定でアバター管理との連携が OFF の時は、連携無効のエラーで拒否し何も取り込みません（手動のJSON取り込み importCharacter は OFF でも使えます）。",
     request: z.object({
       entries: z
         .array(
@@ -83,6 +90,8 @@ export const importActions = {
     privileged: [privileged.resolveHostAddresses],
     async handler(ctx, args) {
       const db = getDb(ctx);
+      // アバター管理との連携が OFF の時は受け口自体を閉じる（2026-12-16）。
+      await assertAvatarLinkEnabled(db);
       const batchId = args.batch_id ?? `import-${Date.now()}`;
       // 照合用の既存キャラ一覧（ID照合・名前照合・差分判定に使う）。
       const allChars = await db.select().from(schema.characters);
@@ -172,10 +181,11 @@ export const importActions = {
   // importCharactersBulk / getImportStates / getImportStatus は外部アプリとの
   // 連携の約束事として、名前と引数・応答の形を変えないこと。
   getAvatarReceiverInfo: defineAction({
-    description: "アバター連携の自己紹介: このアプリが avatar-profile 形式のプロファイル受け口であることを、プロトコル名・形式・送信先アクション名で返します（読み取り専用、引数なし）。連携側はこの特徴で受け口を発見します。",
+    description: "アバター連携の自己紹介: このアプリが avatar-profile 形式のプロファイル受け口であることを、プロトコル名・形式・送信先アクション名で返します（読み取り専用、引数なし）。連携側はこの特徴で受け口を発見します。link_enabled は全体設定「アバター管理との連携」の有効・無効で、false の時はこの受け口が無効です（importCharactersBulk は拒否され、requestImport 等も仲介を開始しません）。",
     request: z.object({}),
     response: avatarReceiverInfoResponse,
-    async handler(): Promise<z.infer<typeof avatarReceiverInfoResponse>> {
+    async handler(ctx): Promise<z.infer<typeof avatarReceiverInfoResponse>> {
+      const db = getDb(ctx);
       return {
         protocol: "avatar-profile-receiver",
         protocol_version: 1,
@@ -184,6 +194,7 @@ export const importActions = {
         push_action: "importCharactersBulk",
         states_action: "getImportStates",
         status_action: "getImportStatus",
+        link_enabled: await isAvatarLinkEnabled(db),
       };
     },
   }),
@@ -222,23 +233,23 @@ export const importActions = {
   }),
 
   kickInitialImport: defineAction({
-    description: "互換用エイリアス: requestImport と同じ実体へ委譲します（アバター総合管理アプリの現在のプロファイルを一括取り込みする仲介タスクを起動します）。",
+    description: "互換用エイリアス: requestImport と同じ実体へ委譲します（アバター総合管理アプリの現在のプロファイルを一括取り込みする仲介タスクを起動します）。全体設定でアバター管理との連携が OFF の時は仲介を開始せず、started=false・avatar_link_enabled=false の結果を返します。",
     request: z.object({}),
-    response: okResponse,
+    response: avatarLinkKickResponse,
     // 仲介手順文の slug 解決（環境変数化）に privileged を使う。
     privileged: [privileged.resolveMediatorPaths],
-    async handler(ctx): Promise<z.infer<typeof okResponse>> {
+    async handler(ctx): Promise<AvatarLinkKickResult> {
       return runRequestImport(ctx);
     },
   }),
 
   requestImport: defineAction({
-    description: "アバター総合管理アプリから最新のプロファイルを再取り込みする仲介タスクを起動します。",
+    description: "アバター総合管理アプリから最新のプロファイルを再取り込みする仲介タスクを起動します。全体設定でアバター管理との連携が OFF の時は仲介を開始せず、started=false・avatar_link_enabled=false の結果を返します（開始した時は started=true）。",
     request: z.object({}),
-    response: okResponse,
+    response: avatarLinkKickResponse,
     // 仲介手順文の slug 解決（環境変数化）に privileged を使う。
     privileged: [privileged.resolveMediatorPaths],
-    async handler(ctx): Promise<z.infer<typeof okResponse>> {
+    async handler(ctx): Promise<AvatarLinkKickResult> {
       return runRequestImport(ctx);
     },
   }),
@@ -528,16 +539,17 @@ export const importActions = {
   }),
 
   requestCategoryPush: defineAction({
-    description: "キャラクターチャット側で登録されているカテゴリ割り当てを、アバター総合管理アプリの同名プロファイルへ適用する仲介タスクを起動します（名前パスの解決と割り当て置き換えは仲介がアバター管理側の既存アクションで行います）。反映中は二重起動しません。",
+    description: "キャラクターチャット側で登録されているカテゴリ割り当てを、アバター総合管理アプリの同名プロファイルへ適用する仲介タスクを起動します（名前パスの解決と割り当て置き換えは仲介がアバター管理側の既存アクションで行います）。反映中は二重起動しません。全体設定でアバター管理との連携が OFF の時は仲介を開始せず、started=false・avatar_link_enabled=false の結果を返します（開始した時は started=true）。",
     request: z.object({}),
-    response: okResponse,
+    response: avatarLinkKickResponse,
     // 仲介手順文の slug 解決（環境変数化）に privileged を使う。
     privileged: [privileged.resolveMediatorPaths],
-    async handler(ctx): Promise<z.infer<typeof okResponse>> {
+    async handler(ctx): Promise<AvatarLinkKickResult> {
       const db = getDb(ctx);
+      if (!(await isAvatarLinkEnabled(db))) return avatarLinkDisabledResult();
       await kickCategoryPush(ctx, db);
       ctx.invalidateQueries();
-      return { ok: true };
+      return avatarLinkStartedResult();
     },
   }),
 

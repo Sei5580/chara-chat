@@ -633,6 +633,7 @@ export const TEXTS = {
     noCharacters:
       "まだキャラクターがいません。アバター総合管理のプロファイルを取り込むか、書き出しJSONを貼って追加できます。",
     bulkImport: "アバター管理から一括取り込み",
+    bulkImportDesc: "アバター総合管理の現在のプロファイルをまとめて取り込みます（画像つき）",
     importStarted:
       "取り込みを開始しました。反映まで少し時間がかかります。この画面は自動で更新されます。",
     importStartedShort: "取り込みを開始しました。反映まで少し時間がかかります。",
@@ -652,6 +653,9 @@ export const TEXTS = {
     groupCreateFailed: "グループの作成に失敗しました",
     noGroups:
       "グループはまだありません。",
+    favoritesOnly: "お気に入りのみ表示",
+    favoritesOnlyEmpty:
+      "お気に入りのグループはまだありません。グループを開いて設定からお気に入りに登録できます。",
     openGroupAria: (name: string, unread: number) =>
       `グループ「${name}」を開く${unread > 0 ? `（未読の返信${unread}件）` : ""}`,
     groupMenuAria: (name: string) => `グループ「${name}」のメニュー`,
@@ -694,6 +698,15 @@ export const TEXTS = {
     engineMuseCaution:
       "Museの注意点: 生成は実行側のMuseがそのまま自分で考えて行います。実行側は生成専用ではなくエージェント側で要約されて渡ることもあるため、専用の生成プロセスで作るClaudeよりキャラの再現精度が落ちることがあります。また、実行側のモデルは選べません。",
     globalSettingsSaveFailed: "設定の保存に失敗しました。もう一度お試しください。",
+    avatarLink: "アバター管理との連携",
+    avatarLinkDesc:
+      "ONの時は、アバター管理からの一括取り込みとカテゴリの反映が使えます。OFFにするとそれらの導線が消え、連携先からの受け取りも止まります。書き出しJSONを貼る手動の取り込みはOFFでも使えます。",
+    groupAutoDelete: "古いグループチャットを自動削除",
+    groupAutoDeleteDesc:
+      "ONにすると、最後の発言（発言が無いグループは作成）から保持期間を過ぎたグループチャットが自動で削除されます。お気に入りのグループ、スケジュールの対象になっているグループ、生成待ち・生成中のグループは削除されません。削除した時は全体ログに記録されます。",
+    groupRetention: "保持期間",
+    groupRetentionDesc: "自動削除がONの時に使われます。期間は自動削除をONにする前に選んでおけます。",
+    groupRetentionDays: (days: number) => `${days}日`,
     themeColor: "テーマカラー",
     themeColorDesc: "システム全体の色を変更します。",
     themeColorDefault: "デフォルト",
@@ -1331,7 +1344,8 @@ export const TEXTS = {
       `ファイルから取り込みました（追加 ${added}件・更新 ${updated}件）。`,
     multiPartial: (added: number, updated: number, failedNames: string[]) =>
       `追加 ${added}件・更新 ${updated}件を取り込みましたが、${failedNames.length}件は取り込めませんでした（${failedNames.join("、")}）。`,
-    bulkImportWithImages: "アバター管理から一括取り込み（画像つき）",
+    avatarLinkOffNote:
+      "アバター管理との連携はOFFです（全体設定で変更できます）。書き出しJSONでの取り込みはそのまま使えます。",
     createNewButton: "一から作成する",
   },
 

@@ -4,6 +4,14 @@ import * as schema from "./schema";
 import { deviceKeyArg, okResponse } from "./action-shared";
 import { APP_LOG_KINDS, APP_LOG_LIMIT } from "./app-log";
 import { deviceMetaKey, getDb, getDeviceMeta, getMeta, setMeta } from "./core";
+import {
+  AVATAR_LINK_KEY,
+  GROUP_AUTO_DELETE_KEY,
+  GROUP_RETENTION_DAY_OPTIONS,
+  GROUP_RETENTION_DAYS_KEY,
+  readGlobalPrefs,
+  resetGroupRetentionSweep,
+} from "./global-prefs";
 import { collectQueueItems, cancelQueueItem } from "./queue";
 import { diffEntryOut, parseRevisionDiff } from "./diff";
 import type { DiffEntry } from "./diff";
@@ -264,13 +272,16 @@ export const adminActions = {
   // ----------------------------------------------------- 全体設定（v2.1）
 
   getGlobalSettings: defineAction({
-    description: "全体設定を返します。notify_reply は「返信が届いたらMuseに通知する」の ON/OFF です（既定は OFF）。Claudeのログイン切れによる生成失敗の通知は、この設定にかかわらず送られます。reply_engine は「返信を考えるAI」（claude = 分離Claude Code / muse = 見張り役のClaudeが自分で考える、未保存時の既定はこちら）で、全チャット・グループ共通です。claude_model は reply_engine が claude の時に使うモデル（sonnet = 既定 / opus / haiku / auto = モデルを指定せず Claude Code 側の既定の選択に任せる）です。レビューの見直し（手動・自動・再レビュー）も reply_engine / claude_model に従います。「自動」の議題作成は reply_engine の影響を受けません。theme_color はアプリ全体のテーマカラー（default = デフォルト（システムのライト／ダークに合わせ、ダーク側は dark と同じ色） / light = ライト / light2 = ライト2（薄クリーム色） / dark = ダーク / dark2 = ダーク2（紫系）、未保存時と、廃止した「システムに従う」が保存されている場合は default）で、デバイスごとに保持されます。device_key（端末側で作るデバイス識別子のハッシュ）を渡すとそのデバイスの値を返し、デバイス別の値が無い端末では従来の全体共通の値を返します。",
+    description: "全体設定を返します。notify_reply は「返信が届いたらMuseに通知する」の ON/OFF です（既定は OFF）。Claudeのログイン切れによる生成失敗の通知は、この設定にかかわらず送られます。reply_engine は「返信を考えるAI」（claude = 分離Claude Code / muse = 見張り役のClaudeが自分で考える、未保存時の既定はこちら）で、全チャット・グループ共通です。claude_model は reply_engine が claude の時に使うモデル（sonnet = 既定 / opus / haiku / auto = モデルを指定せず Claude Code 側の既定の選択に任せる）です。レビューの見直し（手動・自動・再レビュー）も reply_engine / claude_model に従います。「自動」の議題作成は reply_engine の影響を受けません。theme_color はアプリ全体のテーマカラー（default = デフォルト（システムのライト／ダークに合わせ、ダーク側は dark と同じ色） / light = ライト / light2 = ライト2（薄クリーム色） / dark = ダーク / dark2 = ダーク2（紫系）、未保存時と、廃止した「システムに従う」が保存されている場合は default）で、デバイスごとに保持されます。device_key（端末側で作るデバイス識別子のハッシュ）を渡すとそのデバイスの値を返し、デバイス別の値が無い端末では従来の全体共通の値を返します。group_auto_delete_enabled は「古いグループチャットを自動削除」の ON/OFF（既定 OFF）、group_retention_days はその保持期間（7 / 30 / 60 / 90 / 180日、既定 90日）で、ON の時は最終活動（最後の発言時刻、発言が無ければ作成時刻）から保持期間を過ぎたグループが定期処理で削除されます（お気に入り・既存グループ型スケジュールの対象・生成待ち／生成中のグループは除外）。avatar_link_enabled は「アバター管理との連携」の ON/OFF（既定 OFF。ただし設定未保存でも既存データがある環境では従来どおり ON として明示保存され、既存の状態が維持されます）で、OFF の時は一括取り込み・カテゴリ反映の仲介を開始せず、受け口（importCharactersBulk）も拒否します（手動のJSON取り込みは OFF でも使えます）。",
     request: z.object({ device_key: deviceKeyArg }),
     response: z.object({
       notify_reply: z.boolean(),
       reply_engine: z.enum(REPLY_ENGINES),
       claude_model: z.enum(CLAUDE_MODELS),
       theme_color: z.enum(THEME_COLORS),
+      group_auto_delete_enabled: z.boolean(),
+      group_retention_days: z.union([z.literal(7), z.literal(30), z.literal(60), z.literal(90), z.literal(180)]),
+      avatar_link_enabled: z.boolean(),
     }),
     async handler(ctx, args) {
       const db = getDb(ctx);
@@ -281,22 +292,31 @@ export const adminActions = {
       const themeColor: ThemeColor = (THEME_COLORS as readonly string[]).includes(themeRaw ?? "")
         ? (themeRaw as ThemeColor)
         : "default";
+      const prefs = await readGlobalPrefs(db);
       return {
         notify_reply: (await getMeta(db, "pref_notify_reply")) === "1",
         reply_engine: ai.engine,
         claude_model: ai.model,
         theme_color: themeColor,
+        group_auto_delete_enabled: prefs.groupAutoDeleteEnabled,
+        group_retention_days: prefs.groupRetentionDays,
+        avatar_link_enabled: prefs.avatarLinkEnabled,
       };
     },
   }),
 
   saveGlobalSettings: defineAction({
-    description: "全体設定を保存します。notify_reply=true で、返信が届いた時にMuseへ通知メッセージを送るようになります。reply_engine / claude_model は「返信を考えるAI」の選択、theme_color はアプリ全体のテーマカラーの選択で、device_key で指定されたデバイス用として保存されます（他のデバイスには影響しません。device_key を省略すると全体共通の値として保存されます）。省略した項目は現在の値を維持します。",
+    description: "全体設定を保存します。notify_reply=true で、返信が届いた時にMuseへ通知メッセージを送るようになります。reply_engine / claude_model は「返信を考えるAI」の選択、theme_color はアプリ全体のテーマカラーの選択で、device_key で指定されたデバイス用として保存されます（他のデバイスには影響しません。device_key を省略すると全体共通の値として保存されます）。省略した項目は現在の値を維持します。group_auto_delete_enabled / group_retention_days（7 / 30 / 60 / 90 / 180）は古いグループの自動削除と保持期間、avatar_link_enabled はアバター管理との連携の ON/OFF です。自動削除まわりを変更すると、次の定期処理（signalAll）で即座に判定されます。",
     request: z.object({
       notify_reply: z.boolean(),
       reply_engine: z.enum(REPLY_ENGINES).optional(),
       claude_model: z.enum(CLAUDE_MODELS).optional(),
       theme_color: z.enum(THEME_COLORS).optional(),
+      group_auto_delete_enabled: z.boolean().optional(),
+      group_retention_days: z
+        .union([z.literal(7), z.literal(30), z.literal(60), z.literal(90), z.literal(180)])
+        .optional(),
+      avatar_link_enabled: z.boolean().optional(),
       device_key: deviceKeyArg,
     }),
     response: okResponse,
@@ -307,6 +327,22 @@ export const adminActions = {
       if (args.claude_model !== undefined) await setMeta(db, CLAUDE_MODEL_KEY, args.claude_model);
       if (args.theme_color !== undefined) {
         await setMeta(db, deviceMetaKey(THEME_COLOR_META_KEY, args.device_key), args.theme_color);
+      }
+      if (args.group_auto_delete_enabled !== undefined) {
+        await setMeta(db, GROUP_AUTO_DELETE_KEY, args.group_auto_delete_enabled ? "1" : "0");
+      }
+      if (args.group_retention_days !== undefined) {
+        // 選択肢外の値が保存されることはスキーマで防いでいるが、
+        // 保存形式の正として選択肢に含まれることもここで確かめる。
+        if ((GROUP_RETENTION_DAY_OPTIONS as readonly number[]).includes(args.group_retention_days)) {
+          await setMeta(db, GROUP_RETENTION_DAYS_KEY, String(args.group_retention_days));
+        }
+      }
+      if (args.group_auto_delete_enabled !== undefined || args.group_retention_days !== undefined) {
+        await resetGroupRetentionSweep(db);
+      }
+      if (args.avatar_link_enabled !== undefined) {
+        await setMeta(db, AVATAR_LINK_KEY, args.avatar_link_enabled ? "1" : "0");
       }
       ctx.invalidateQueries();
       return { ok: true };

@@ -33,6 +33,10 @@ let sessionCompact: boolean | null = null;
 // グループ一覧のページ位置（10件/ページ、設計書 v2.0 / A）。画面遷移で失われないようセッション内に保持する。
 let sessionGroupPage = 0;
 
+// グループ一覧の「お気に入りのみ表示」絞り込み（2026-12-16）。既定は OFF
+// （全件表示、従来どおり）。画面遷移で失われないようセッション内に保持する。
+let sessionGroupFavoritesOnly = false;
+
 // 個人一覧のページ位置（100人/ページ、2026-12-11 利用者要望）。100人以下では
 // ページ送り自体を出さない。画面遷移で失われないようセッション内に保持する。
 let sessionCharPage = 0;
@@ -105,9 +109,19 @@ function GroupListMenuSheet({
 
 /** 個人タブの「その他」メニュー。項目は今後ここへ追加していく。
  * テーマカラーはここから開く（2026-12-12 利用者要望: 個人タブの
- * 「その他」の中に入れる想定だったため、全体設定の下部から移した）。 */
-function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage, onThemeColor }: { onClose: () => void; onExportCharacters: () => void; onCategoryManage: () => void; onThemeColor: () => void }) {
-  const items: { label: string; description: string; onSelect: () => void }[] = [
+ * 「その他」の中に入れる想定だったため、全体設定の下部から移した）。
+ * アバター管理からの一括取り込みもここにある（2026-12-16 利用者要望で
+ * 「キャラを追加」メニューから移設）。連携が OFF の時は項目自体を出さない。 */
+function OtherMenuSheet({ onClose, onExportCharacters, onCategoryManage, onThemeColor, avatarLinkEnabled, importRunning, onBulkImport }: { onClose: () => void; onExportCharacters: () => void; onCategoryManage: () => void; onThemeColor: () => void; avatarLinkEnabled: boolean; importRunning: boolean; onBulkImport: () => void }) {
+  const items: { label: string; description: string; onSelect: () => void; disabled?: boolean }[] = [
+    ...(avatarLinkEnabled
+      ? [{
+          label: importRunning ? T.importStatus.running : T.home.bulkImport,
+          description: T.home.bulkImportDesc,
+          onSelect: onBulkImport,
+          disabled: importRunning,
+        }]
+      : []),
     { label: T.home.themeColor, description: T.home.themeColorDesc, onSelect: onThemeColor },
     { label: T.home.exportCharacters, description: T.home.exportCharactersDesc, onSelect: onExportCharacters },
     { label: T.categoryManage.title, description: T.home.categoryManageDesc, onSelect: onCategoryManage },
@@ -499,6 +513,13 @@ export function HomeView({ go }: { go: (v: View) => void }) {
     sessionGroupPage = p;
     setGroupPage(p);
   };
+  // 「お気に入りのみ表示」トグル。切り替えたら先頭ページへ戻す。
+  const [groupFavoritesOnly, setGroupFavoritesOnly] = useState(sessionGroupFavoritesOnly);
+  const changeGroupFavoritesOnly = (v: boolean) => {
+    sessionGroupFavoritesOnly = v;
+    setGroupFavoritesOnly(v);
+    changeGroupPage(0);
+  };
   // 個人一覧のページ（100人/ページ）。検索・カテゴリ絞り込み・並び替えを
   // 変えた時は先頭ページへ戻す（resetCharPage）。
   const [charPage, setCharPage] = useState(sessionCharPage);
@@ -638,6 +659,12 @@ export function HomeView({ go }: { go: (v: View) => void }) {
   const settingsEngine = globalSettings.data?.reply_engine ?? "muse";
   const settingsModel = globalSettings.data?.claude_model ?? "sonnet";
   const settingsTheme = globalSettings.data?.theme_color ?? "default";
+  // 自動削除（既定 OFF・保持期間90日）とアバター管理連携（既定 OFF。
+  // 既存データのある環境ではサーバ側で ON が維持される）は、未取得の間も
+  // 既定値で表示する。
+  const settingsAutoDelete = globalSettings.data?.group_auto_delete_enabled ?? false;
+  const settingsRetentionDays = globalSettings.data?.group_retention_days ?? 90;
+  const settingsAvatarLink = globalSettings.data?.avatar_link_enabled ?? false;
   // テーマカラーはデバイスごとに保存するため、テーマ自体を変更した時だけ
   // theme_color を送る（他の設定の保存で、引き継いだテーマがこのデバイス
   // の値として固定されてしまわないようにする）。
@@ -646,6 +673,9 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       notify_reply: settingsNotify,
       reply_engine: settingsEngine,
       claude_model: settingsModel,
+      group_auto_delete_enabled: settingsAutoDelete,
+      group_retention_days: settingsRetentionDays,
+      avatar_link_enabled: settingsAvatarLink,
       ...patch,
       device_key: deviceKey(),
     });
@@ -1113,6 +1143,9 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           onThemeColor={() => { setShowThemeColor(true); setShowOtherMenu(false); }}
           onExportCharacters={() => { openCharExport(); setShowOtherMenu(false); }}
           onCategoryManage={() => { setShowCategoryManage(true); setShowOtherMenu(false); }}
+          avatarLinkEnabled={settingsAvatarLink}
+          importRunning={importKick.isPending || importStatus.data?.state === "running"}
+          onBulkImport={() => { importKick.mutate(); setShowOtherMenu(false); }}
         />
       )}
       {showThemeColor && (
@@ -1326,9 +1359,12 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       ? b.last_activity_at.localeCompare(a.last_activity_at)
       : a.id - b.id;
   });
-  const groupPageCount = Math.max(1, Math.ceil(sortedGroups.length / GROUP_PAGE_SIZE));
+  // 「お気に入りのみ表示」が ON の間はお気に入りのグループだけに絞る
+  // （並び順は従来どおり。OFF では全件表示に戻る）。
+  const visibleGroups = groupFavoritesOnly ? sortedGroups.filter((g) => g.is_favorite) : sortedGroups;
+  const groupPageCount = Math.max(1, Math.ceil(visibleGroups.length / GROUP_PAGE_SIZE));
   const safeGroupPage = Math.min(groupPage, groupPageCount - 1);
-  const pageGroups = sortedGroups.slice(safeGroupPage * GROUP_PAGE_SIZE, safeGroupPage * GROUP_PAGE_SIZE + GROUP_PAGE_SIZE);
+  const pageGroups = visibleGroups.slice(safeGroupPage * GROUP_PAGE_SIZE, safeGroupPage * GROUP_PAGE_SIZE + GROUP_PAGE_SIZE);
 
   // カテゴリ絞り込み＋並び替えを適用した表示用リスト（v1.25、階層対応 v1.26）。
   // カテゴリは複数設定できるため、絞り込みは「そのカテゴリ（子孫カテゴリを含む）に
@@ -1386,6 +1422,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
               {T.home.noCharacters}
             </p>
             <div className="mt-4 flex flex-col gap-2">
+              {settingsAvatarLink && (
+              <>
               <button
                 type="button"
                 onClick={() => importKick.mutate()}
@@ -1409,6 +1447,8 @@ export function HomeView({ go }: { go: (v: View) => void }) {
               )}
               {importKick.isSuccess && importStatus.data?.state !== "running" && !importStatus.data?.note && (
                 <p className="text-xs" style={{ color: "var(--dim)" }}>{T.home.importStarted}</p>
+              )}
+              </>
               )}
               <button
                 type="button"
@@ -1445,8 +1485,23 @@ export function HomeView({ go }: { go: (v: View) => void }) {
       {homeTab === "group" && (
       <>
       <section aria-label={T.home.groupsSectionAria}>
-        <div className="mt-4 flex items-center justify-between">
+        <div className="mt-4 flex items-center justify-between gap-2">
           <h2 className="font-display text-xl font-black" style={{ color: "var(--text)" }}>{T.home.groupsHeading}</h2>
+          {groups.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={groupFavoritesOnly}
+              onClick={() => changeGroupFavoritesOnly(!groupFavoritesOnly)}
+              className="shrink-0 rounded-full px-3 py-1.5 text-sm font-bold"
+              style={
+                groupFavoritesOnly
+                  ? { background: "var(--accent-soft)", color: "var(--text)", border: "2px solid var(--accent)" }
+                  : { background: "var(--surface)", color: "var(--dim)", border: "2px solid var(--border)" }
+              }
+            >
+              ★ {T.home.favoritesOnly}
+            </button>
+          )}
         </div>
         {/* 作成エリア（ローカル改善#7改訂）: 手動作成の「グループを作る」を主役
             として一番大きく一番上に置き、その下に自動作成の段として一段小さい
@@ -1501,6 +1556,12 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           {deleteGroupError && (
             <p className="mt-3 text-sm" role="alert" style={{ color: "var(--danger)" }}>{deleteGroupError}</p>
           )}
+          {visibleGroups.length === 0 ? (
+            <p className="mt-3 rounded-3xl p-5 text-sm" style={{ background: "var(--surface)", color: "var(--dim)" }}>
+              {T.home.favoritesOnlyEmpty}
+            </p>
+          ) : (
+          <>
           <div className="mt-3 flex flex-col gap-3">
             {pageGroups.map((g) => (
               <div
@@ -1589,7 +1650,9 @@ export function HomeView({ go }: { go: (v: View) => void }) {
               </div>
             ))}
           </div>
-          <PageNav page={safeGroupPage} pageCount={groupPageCount} total={sortedGroups.length} onChange={changeGroupPage} />
+          <PageNav page={safeGroupPage} pageCount={groupPageCount} total={visibleGroups.length} onChange={changeGroupPage} />
+          </>
+          )}
           </>
         )}
       </section>
@@ -1683,6 +1746,63 @@ export function HomeView({ go }: { go: (v: View) => void }) {
           <p className="mt-2 text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
             {settingsEngine === "muse" ? T.home.engineMuseCaution : T.home.engineClaudeCaution}
           </p>
+        </div>
+        {/* アバター管理との連携（2026-12-16）: 既定 OFF（既存データの
+            ある環境では ON が維持される）。OFF では一括
+            取り込み・カテゴリ反映の導線を出さず、受け口も閉じる。
+            手動のJSON取り込みは OFF でも使える。 */}
+        <label className="mt-5 flex items-start gap-3">
+          <input
+            type="checkbox"
+            checked={settingsAvatarLink}
+            disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+            onChange={(e) => saveSettings({ avatar_link_enabled: e.target.checked })}
+            aria-label={T.home.avatarLink}
+            className="mt-0.5 h-5 w-5 shrink-0"
+            style={{ accentColor: "var(--accent)" }}
+          />
+          <span>
+            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.avatarLink}</span>
+            <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.home.avatarLinkDesc}
+            </span>
+          </span>
+        </label>
+
+        {/* 古いグループの自動削除（2026-12-16）: 既定 OFF。保持期間は
+            ON にする前に選んでおけるよう、OFF の間も選択できる。 */}
+        <label className="mt-5 flex items-start gap-3">
+          <input
+            type="checkbox"
+            checked={settingsAutoDelete}
+            disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+            onChange={(e) => saveSettings({ group_auto_delete_enabled: e.target.checked })}
+            aria-label={T.home.groupAutoDelete}
+            className="mt-0.5 h-5 w-5 shrink-0"
+            style={{ accentColor: "var(--accent)" }}
+          />
+          <span>
+            <span className="block text-sm font-bold" style={{ color: "var(--text)" }}>{T.home.groupAutoDelete}</span>
+            <span className="mt-1 block text-xs leading-relaxed" style={{ color: "var(--dim)" }}>
+              {T.home.groupAutoDeleteDesc}
+            </span>
+          </span>
+        </label>
+        <div className="mt-3 flex flex-wrap items-center gap-2 pl-8">
+          <label className="text-sm font-bold" style={{ color: "var(--text)" }} htmlFor="group-retention-days">{T.home.groupRetention}</label>
+          <select
+            id="group-retention-days"
+            value={settingsRetentionDays}
+            disabled={globalSettings.isPending || saveGlobalSettings.isPending}
+            onChange={(e) => saveSettings({ group_retention_days: Number(e.target.value) as GlobalSettings["group_retention_days"] })}
+            className="rounded-full px-3 py-1.5 text-sm font-bold"
+            style={{ background: "var(--surface)", color: "var(--text)", border: "1px solid var(--border)" }}
+          >
+            {[7, 30, 60, 90, 180].map((days) => (
+              <option key={days} value={days}>{T.home.groupRetentionDays(days)}</option>
+            ))}
+          </select>
+          <span className="text-xs leading-relaxed" style={{ color: "var(--dim)" }}>{T.home.groupRetentionDesc}</span>
         </div>
         {saveGlobalSettings.isError && (
           <p className="mt-2 text-xs font-bold" style={{ color: "var(--danger)" }}>{T.home.globalSettingsSaveFailed}</p>
